@@ -327,8 +327,10 @@ export default function VirtualOffice() {
         ws.onmessage = e => {
           try {
             const d = JSON.parse(e.data)
-            if (d.agents) setAgents(prev => prev.map(a => {
-              const live = d.agents.find(x => x.name === a.id || x.id === a.id)
+            // full snapshot on connect, then one agent at a time while the engine works
+            const updates = d.agents || (d.type === 'agent_update' && d.agent ? [d.agent] : null)
+            if (updates) setAgents(prev => prev.map(a => {
+              const live = updates.find(x => x.key === a.id || x.name === a.id || x.id === a.id)
               if (!live) return a
               return { ...a, status: live.status === 'busy' ? 'working' : live.status || 'idle', currentTask: live.current_task || null }
             }))

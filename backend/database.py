@@ -254,15 +254,15 @@ COLUMNS_TO_MIGRATE = [
 
 def run_migrations():
     """Add any missing columns to existing tables (safe, idempotent)."""
-    with engine.connect() as conn:
-        for table, column, definition in COLUMNS_TO_MIGRATE:
-            try:
+    for table, column, definition in COLUMNS_TO_MIGRATE:
+        try:
+            # engine.begin() commits on exit — works on SQLAlchemy 1.4 and 2.0
+            with engine.begin() as conn:
                 conn.execute(text(
                     f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}'
                 ))
-                conn.commit()
-            except Exception as e:
-                print(f"  [migration] {table}.{column}: {e}")
+        except Exception as e:
+            print(f"  [migration] {table}.{column}: {e}")
     print("✓ Migrations applied")
 
 

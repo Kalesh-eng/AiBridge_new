@@ -12,6 +12,81 @@ const STATUS_COLORS = {
   busy:    { bg: '#FEF9C3', text: '#854F0B', dot: '#CA8A04' },
   offline: { bg: '#F3F4F6', text: '#6B7280', dot: '#9CA3AF' },
   error:   { bg: '#FEF2F2', text: '#DC2626', dot: '#DC2626' },
+  waiting: { bg: '#EFF6FF', text: '#1D4ED8', dot: '#3B82F6' },
+}
+
+// ai_agents.name -> agent engine key (POST /agents/engine/tasks)
+const ENGINE_KEYS = {
+  'sarah': 'sarah', 'quinn': 'quinn', 'marcus': 'marcus', 'maya': 'maya',
+  'dev (etl)': 'dev_etl', 'dev etl': 'dev_etl', 'monitor agent': 'monitor', 'test agent': 'test',
+  'dev agent': 'dev', 'qa agent': 'qa', 'sales agent': 'sales',
+}
+const engineKey = (agent) => agent?.key || ENGINE_KEYS[(agent?.name || '').toLowerCase()] || null
+const DATA_TEAM = ['sarah', 'quinn', 'marcus', 'maya']
+
+// What an approval is about: SQL scripts, a code diff, a data model or a draft
+function HilDetails({ item }) {
+  const d = item.details || item.payload?.details
+  if (!d) return <div style={{ fontSize:11, color:'#9CA3AF' }}>No extra details for this request.</div>
+  const pre = { background:'#1E293B', color:'#E2E8F0', padding:10, borderRadius:6, fontSize:11,
+    overflowX:'auto', maxHeight:260, whiteSpace:'pre-wrap', margin:'6px 0' }
+  return (
+    <div style={{ fontSize:12, color:'#374151', marginBottom:10 }}>
+      {(d.facts || d.dimensions) && (
+        <div style={{ marginBottom:6 }}>
+          <div><b>Facts:</b> {(d.facts || []).join(', ') || '—'}</div>
+          <div><b>Dimensions:</b> {(d.dimensions || []).join(', ') || '—'}</div>
+          {d.tables && <div><b>Source tables:</b> {d.tables.join(', ')}</div>}
+          {d.goals && <div><b>Goals:</b> {d.goals}</div>}
+        </div>
+      )}
+      {(d.scripts || []).map((sc, i) => (
+        <details key={i} style={{ marginBottom:4 }}>
+          <summary style={{ cursor:'pointer', fontWeight:600 }}>{sc.name}</summary>
+          <pre style={pre}>{sc.sql}</pre>
+        </details>
+      ))}
+      {d.root_cause && <div><b>Root cause:</b> {d.root_cause}</div>}
+      {d.verification && (
+        <div style={{ color: d.verification.passed ? '#15803D' : '#DC2626' }}>
+          {d.verification.passed ? '✓ The failing test passes with this fix' : '✗ Not verified'}
+        </div>
+      )}
+      {d.diff && (
+        <pre style={pre}>{d.diff.split('\n').map((l, i) => (
+          <div key={i} style={{ color: l.startsWith('+') && !l.startsWith('+++') ? '#86EFAC'
+            : l.startsWith('-') && !l.startsWith('---') ? '#FCA5A5' : '#E2E8F0' }}>{l || ' '}</div>
+        ))}</pre>
+      )}
+      {d.email && (
+        <div>
+          <div><b>Subject:</b> {d.subject}</div>
+          <pre style={{ ...pre, background:'#F9FAFB', color:'#111' }}>{d.email}</pre>
+          {d.linkedin_note && <div style={{ color:'#6B7280' }}>LinkedIn: {d.linkedin_note}</div>}
+        </div>
+      )}
+      {d.message && !d.email && <pre style={{ ...pre, background:'#F9FAFB', color:'#111' }}>{d.message}</pre>}
+      {d.pipeline_id && !d.scripts && <div><b>Pipeline:</b> {d.pipeline_name || d.pipeline_id}</div>}
+    </div>
+  )
+}
+
+// One readable chat message from a finished agent workflow
+function workflowMessage(wf) {
+  const f = wf.final
+  if (wf.state === 'failed') return '⚠ ' + (wf.error || 'The task failed.')
+  if (f?.answer) {
+    let text = f.answer.replace(/\*\*(.+?)\*\*/g, '$1')
+    if (f.columns?.length && f.rows?.length) {
+      text += '\n\n' + f.rows.slice(0, 8).map(r => f.columns.map((c, i) => `${c}: ${r[i]}`).join(' · ')).join('\n')
+      if (f.row_count > 8) text += `\n…${f.row_count - 8} more rows`
+    }
+    if (f.insights?.length) text += '\n\n💡 ' + f.insights.map(x => x.title + (x.action ? ' → ' + x.action : '')).join('\n💡 ')
+    if (f.quality) text += `\n\nQuinn: ${f.quality.verdict} (score ${f.quality.score})`
+    return text
+  }
+  const last = [...wf.steps].reverse().find(s => s.status === 'done' && s.result?.summary)
+  return '✅ ' + (f?.summary || f?.message || last?.result?.summary || 'Done.')
 }
 
 const RISK_COLORS = {
@@ -81,6 +156,8 @@ export default function MissionControl() {
   const [chatMsg,     setChatMsg]     = useState('')
   const [chatHistory, setChatHistory] = useState([])
   const [chatLoading, setChatLoading] = useState(false)
+  const [assigned,    setAssigned]    = useState({})   // workflow_id -> {agent, notedWaiting}
+  const [openHil,     setOpenHil]     = useState(null) // approval whose details are expanded
   const [chatConnector, setChatConnector] = useState('')
   const [connectors,    setConnectors]    = useState([])
 
@@ -246,6 +323,53 @@ export default function MissionControl() {
     } catch(e) { console.log('HIL response error:', e) }
   }
 
+  // ── Assign a task to an agent (agent engine) ──────────────────────────────
+  const assignTask = async () => {
+    const key = engineKey(chatAgent)
+    const text = chatMsg.trim()
+    if (!text || !key) return
+    if (DATA_TEAM.includes(key) && !chatConnector) {
+      setChatHistory(prev => [...prev, { role: 'assistant', agent: 'AIBridge',
+        content: '⚠ Pick a schema/connector above first — the Data Team needs data to query.' }])
+      return
+    }
+    setChatHistory(prev => [...prev, { role: 'user', content: '▶ Task: ' + text }])
+    setChatMsg('')
+    try {
+      const r = await api.post('/agents/engine/tasks', { agent: key, instruction: text, connector_id: chatConnector || null })
+      setAssigned(prev => ({ ...prev, [r.data.workflow_id]: { agent: chatAgent.name, notedWaiting: false } }))
+      setChatHistory(prev => [...prev, { role: 'assistant', agent: chatAgent.name,
+        content: '👍 On it. You can watch progress on the Team tab and in the Virtual Office.' }])
+    } catch (e) {
+      setChatHistory(prev => [...prev, { role: 'assistant', agent: chatAgent.name,
+        content: '⚠ ' + (e.response?.data?.detail || e.message) }])
+    }
+  }
+
+  useEffect(() => {
+    const ids = Object.keys(assigned)
+    if (!ids.length) return undefined
+    const t = setInterval(async () => {
+      for (const id of ids) {
+        try {
+          const { data: wf } = await api.get('/agents/engine/workflows/' + id)
+          const info = assigned[id]
+          if (['done', 'failed', 'finished'].includes(wf.state)) {
+            setChatHistory(prev => [...prev, { role: 'assistant', agent: info.agent, content: workflowMessage(wf) }])
+            setAssigned(prev => { const n = { ...prev }; delete n[id]; return n })
+          } else if (wf.state === 'waiting_approval' && !info.notedWaiting) {
+            setChatHistory(prev => [...prev, { role: 'assistant', agent: info.agent,
+              content: '⏸ I need your approval to continue — see the HIL Queue tab.' }])
+            setAssigned(prev => ({ ...prev, [id]: { ...info, notedWaiting: true } }))
+          } else if (wf.state === 'running' && info.notedWaiting) {
+            setAssigned(prev => ({ ...prev, [id]: { ...info, notedWaiting: false } }))
+          }
+        } catch { /* keep following */ }
+      }
+    }, 2500)
+    return () => clearInterval(t)
+  }, [assigned])
+
   // ── Chat ──────────────────────────────────────────────────────────────────
   const sendChat = async () => {
     if (!chatMsg.trim() || !chatAgent) return
@@ -361,7 +485,7 @@ export default function MissionControl() {
               gap:10, marginBottom:20 }}>
               {companyAgents.map(agent => (
                 <AgentCard key={agent.id} agent={agent}
-                  onChat={() => { setChatAgent(agent); setChatHistory([]) }} />
+                  onChat={() => { setChatAgent(agent); setChatHistory([]); setView('comms') }} />
               ))}
               {companyAgents.length === 0 && (
                 <div style={{ ...card, textAlign:'center', color:'#9CA3AF', padding:'30px' }}>
@@ -379,7 +503,7 @@ export default function MissionControl() {
               gap:10 }}>
               {internalAgents.map(agent => (
                 <AgentCard key={agent.id} agent={agent}
-                  onChat={() => { setChatAgent(agent); setChatHistory([]) }} />
+                  onChat={() => { setChatAgent(agent); setChatHistory([]); setView('comms') }} />
               ))}
               {internalAgents.length === 0 && (
                 <div style={{ ...card, textAlign:'center', color:'#9CA3AF', padding:'30px' }}>
@@ -431,6 +555,7 @@ export default function MissionControl() {
                       <div style={{ fontSize:11, color:'#374151', marginBottom:10 }}>
                         {item.description}
                       </div>
+                      {openHil === item.id && <HilDetails item={item} />}
                       {item.status === 'pending' ? (
                         <div style={{ display:'flex', gap:8 }}>
                           <button onClick={() => approveHIL(item.id, 'approved')}
@@ -441,9 +566,10 @@ export default function MissionControl() {
                             style={{ padding:'6px 14px', background:'#fff', color:'#DC2626',
                               border:'1px solid #DC2626', borderRadius:6, fontSize:11,
                               cursor:'pointer' }}>❌ Reject</button>
-                          <button style={{ padding:'6px 12px', background:'#fff', color:'#185FA5',
+                          <button onClick={() => setOpenHil(openHil === item.id ? null : item.id)}
+                            style={{ padding:'6px 12px', background:'#fff', color:'#185FA5',
                             border:'1px solid #185FA5', borderRadius:6, fontSize:11,
-                            cursor:'pointer' }}>👁 View Details</button>
+                            cursor:'pointer' }}>👁 {openHil === item.id ? 'Hide' : 'View'} Details</button>
                         </div>
                       ) : (
                         <div style={{ fontSize:11, fontWeight:600,
@@ -556,7 +682,7 @@ export default function MissionControl() {
                           <div style={{ display:'inline-block', maxWidth:'85%',
                             padding:'6px 10px', borderRadius:8,
                             background: m.role==='user' ? '#185FA5' : '#F3F4F6',
-                            color: m.role==='user' ? '#fff' : '#374151', fontSize:13 }}>
+                            color: m.role==='user' ? '#fff' : '#374151', fontSize:13, whiteSpace:'pre-wrap', textAlign:'left' }}>
                             {m.role === 'assistant' && (
                               <div style={{ fontSize:9, fontWeight:700,
                                 marginBottom:2, opacity:0.7 }}>{m.agent}</div>
@@ -581,6 +707,13 @@ export default function MissionControl() {
                         style={{ padding:'7px 14px', background:'#185FA5', color:'#fff',
                           border:'none', borderRadius:6, fontSize:11, cursor:'pointer',
                           fontWeight:600 }}>Send</button>
+                      {engineKey(chatAgent) && (
+                        <button onClick={assignTask} disabled={!chatMsg.trim()}
+                          title="Give this agent a task to carry out (not just a chat reply)"
+                          style={{ padding:'7px 12px', background:'#fff', color:'#185FA5',
+                            border:'1px solid #185FA5', borderRadius:6, fontSize:11, cursor:'pointer',
+                            fontWeight:600, whiteSpace:'nowrap' }}>▶ Assign task</button>
+                      )}
                     </div>
                   </div>
                 )}

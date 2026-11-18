@@ -296,6 +296,12 @@ def register(websocket):
     _broadcast_sockets.append(websocket)
 
 
+def unregister(websocket):
+    """Called by main.py's ws_agents when a socket closes."""
+    if websocket in _broadcast_sockets:
+        _broadcast_sockets.remove(websocket)
+
+
 async def broadcast_to_all(event: dict):
     """Push event to all broadcast-registered sockets."""
     dead = []
@@ -305,4 +311,5 @@ async def broadcast_to_all(event: dict):
         except Exception:
             dead.append(ws)
     for ws in dead:
-        _broadcast_sockets.remove(ws)
+        if ws in _broadcast_sockets:
+            _broadcast_sockets.remove(ws)

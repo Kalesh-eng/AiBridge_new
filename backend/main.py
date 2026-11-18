@@ -57,6 +57,7 @@ from agents import (
 
 load_dotenv()
 from agents.messaging.routes import router as messaging_router
+from agent_engine import runtime as agent_runtime, router as agent_engine_router
 app = FastAPI(title="AIBridge API", version="1.8.0")
 
 app.add_middleware(
@@ -65,6 +66,7 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"],
 )
 app.include_router(messaging_router)
+app.include_router(agent_engine_router)
 
 
 @app.on_event("startup")
@@ -77,6 +79,19 @@ def on_startup():
 @app.on_event("shutdown")
 def on_shutdown():
     stop_scheduler()
+
+
+@app.on_event("startup")
+async def start_agent_engine():
+    try:
+        await agent_runtime.start()
+    except Exception as e:  # the API must still start if the agent tables are missing
+        print(f"[Agents] engine did not start: {e}")
+
+
+@app.on_event("shutdown")
+async def stop_agent_engine():
+    await agent_runtime.stop()
 
 
 # ── Request models ────────────────────────────────────────────────────────────
@@ -4884,7 +4899,7 @@ async def list_agents(current_user=Depends(get_current_user)):
 async def get_hil_queue(current_user=Depends(get_current_user)):
     try:
         pg = _pg_connect(); cur = pg.cursor()
-        cur.execute("SELECT id, agent_name, title, description, risk_level, action_type, status, created_at, responded_at, response FROM public.hil_queue ORDER BY created_at DESC LIMIT 50")
+        cur.execute("SELECT id, agent_name, task_id, title, description, risk_level, action_type, payload, status, created_at, responded_at, response FROM public.hil_queue ORDER BY created_at DESC LIMIT 50")
         cols = [d[0] for d in cur.description]
         rows = []
         for r in cur.fetchall():
@@ -4904,6 +4919,8 @@ async def respond_hil(hil_id: str, body: dict, current_user=Depends(get_current_
         cur.execute("UPDATE public.hil_queue SET status=%s, response=%s, responded_at=NOW() WHERE id=%s",
                     (body.get("response","rejected"), body.get("response","rejected"), hil_id))
         pg.commit(); pg.close()
+        # resume the agent waiting on this approval (agent engine)
+        await agent_runtime.notify_decided(hil_id, getattr(current_user, "email", None) or "Mission Control")
         return {"success": True}
     except Exception as e:
         raise HTTPException(500, str(e))
@@ -5572,6 +5589,12 @@ import asyncio as _asyncio
 import agent_bus
 from fastapi import WebSocket, WebSocketDisconnect
 
+def agent_runtime_keys() -> dict:
+    """engine key (sarah, dev_etl, ...) -> ai_agents.id, once the engine has started."""
+    from agent_engine.store import store as _agent_store
+    return dict(_agent_store.agent_ids)
+
+
 def _ws_decode_token(token: str):
     """Accept tokens signed with any secret the app uses; return (payload, error)."""
     from jose import jwt as _jwt, ExpiredSignatureError
@@ -5606,8 +5629,11 @@ async def ws_agents(websocket: WebSocket):
         cur.execute("SELECT id,name,role,emoji,status,layer,current_task,tasks_today,tasks_total,last_active,capabilities,personality FROM public.ai_agents")
         cols = [d[0] for d in cur.description]
         agents_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        _keys = {v: k for k, v in agent_runtime_keys().items()}
+        for _a in agents_rows:
+            _a["key"] = _keys.get(str(_a.get("id")), str(_a.get("name", "")).lower())
 
-        cur.execute("SELECT id,agent_name,title,description,risk_level,status,created_at,responded_at FROM public.agent_hil_queue ORDER BY created_at DESC LIMIT 50")
+        cur.execute("SELECT id,agent_name,task_id,title,description,risk_level,action_type,payload,status,created_at,responded_at FROM public.hil_queue ORDER BY created_at DESC LIMIT 50")
         hil_cols = [d[0] for d in cur.description]
         hil_rows = [dict(zip(hil_cols, r)) for r in cur.fetchall()]
 
