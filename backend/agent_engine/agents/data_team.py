@@ -18,12 +18,20 @@ from ..base import AgentError, BaseAgent, Done, Handoff, NeedApproval, carry
 from ..config import settings
 from ..safety import check_select_sql, clean_sql, ensure_limit
 
-CTX = ("question", "connector_id", "pipeline_id", "schema", "language", "deliver")
+CTX = ("question", "connector_id", "pipeline_id", "schema", "language", "deliver",
+       "business_context", "persona", "original_question")
 
 
 def _preview(result: Dict[str, Any], n: int = 15) -> str:
-    return json.dumps({"columns": result.get("columns") or [], "rows": (result.get("rows") or [])[:n]},
-                      default=str)[:6000]
+    """Rows as the AI sees them: sensitive values masked by policy and pattern."""
+    cols = result.get("columns") or []
+    rows = (result.get("rows") or [])[:n]
+    try:
+        from privacy import mask_rows
+        rows = mask_rows(cols, rows, audience="ai")
+    except Exception:
+        rows = [["[MASKED]" for _ in r] for r in rows]  # fail closed
+    return json.dumps({"columns": cols, "rows": rows}, default=str)[:6000]
 
 
 class Sarah(BaseAgent):
@@ -65,6 +73,9 @@ Rules — follow all of them:
         for attempt in range(1, settings.sql_max_attempts + 1):
             await ctx.activity(f"Writing SQL (attempt {attempt})…")
             prompt = f"SCHEMA ({src['label']}):\n{schema_text}\n\nQUESTION: {question}"
+            if p.get("business_context"):
+                prompt += ("\n\nBUSINESS CONTEXT — the client's own definitions; follow them exactly:\n"
+                           + str(p["business_context"])[:3000])
             if p.get("review_feedback"):
                 prompt += (f"\n\nQUINN (quality reviewer) rejected the previous query: {p['review_feedback']}"
                            f"\nPrevious SQL:\n{p.get('previous_sql', '')}\nWrite a corrected query.")
@@ -139,8 +150,8 @@ def quality_checks(result: Dict[str, Any]) -> List[Dict[str, str]]:
 
 class Quinn(BaseAgent):
     id, name, team = "quinn", "Quinn", "data"
-    skills = "Checks every result before anyone sees it"
-    timeout_s = 180
+    skills = "Checks every result before anyone sees it; scans sources for sensitive data"
+    timeout_s = 600
 
     SYSTEM = """You are Quinn, a strict data-quality reviewer.
 Decide whether the SQL and its result correctly answer the question: wrong table or column,
@@ -151,6 +162,8 @@ Only say "revise" for problems that change the answer."""
 
     async def stage_start(self, ctx):
         p = ctx.payload
+        if ctx.task["kind"] == "privacy_scan":
+            return await self._privacy_scan(ctx)
         if ctx.task["kind"] == "instruction":  # a question asked directly to Quinn goes through the team
             return Done(summary="Passing your question to Sarah first",
                         handoffs=[Handoff("sarah", "answer_question", {**carry(p, *CTX), "question": p.get("instruction")},
@@ -182,9 +195,56 @@ Only say "revise" for problems that change the answer."""
                                       "Find business insights")])
 
 
+    # ------------------------------------------------------------ privacy scan
+    async def _privacy_scan(self, ctx):
+        import asyncio as _asyncio
+        from privacy import scan_connector
+
+        cid = ctx.payload.get("connector_id")
+        if not cid:
+            raise AgentError("connector_id is required for a sensitive-data scan")
+        await ctx.activity("Scanning columns for sensitive data…")
+        try:
+            report = await _asyncio.to_thread(scan_connector, cid, ctx.payload.get("tables") or None)
+        except Exception as exc:
+            raise AgentError(f"couldn't scan the connector: {exc}")
+        pending = [f for f in report["found"] if f["status"] == "pending"]
+        if not pending:
+            return Done(output={"scan": report},
+                        summary=(f"Scanned {report['columns']} column(s) in {report['connector']}: "
+                                 f"no new sensitive data found"), final=True)
+        restricted = sum(1 for f in pending if f["level"] == "restricted")
+        await ctx.save_payload(policy_ids=[f["id"] for f in pending])
+        return NeedApproval(
+            title=f"Mask {len(pending)} sensitive column(s) in {report['connector']}",
+            summary=(f"{restricted} restricted, {len(pending) - restricted} confidential: "
+                     + ", ".join(f"{f['table_name']}.{f['column_name']} ({f['label']})" for f in pending[:8])
+                     + (" …" if len(pending) > 8 else "")),
+            details={"privacy": [{k: f.get(k) for k in ("id", "table_name", "column_name", "label", "level",
+                                                         "method", "mask_at_load", "detected_by", "match_ratio")}
+                                 for f in pending], "connector": report["connector"]},
+            next_stage="privacy_apply", reject_stage="privacy_reject", risk="medium")
+
+    async def stage_privacy_apply(self, ctx):
+        import asyncio as _asyncio
+        from privacy import policy as _policy
+
+        by = (ctx.payload.get("_approval") or {}).get("by") or "reviewer"
+        n = await _asyncio.to_thread(_policy.set_status_for_ids, ctx.payload.get("policy_ids") or [], "active", by)
+        return Done(output={"activated": n}, summary=f"Masking is now active on {n} column(s)", final=True)
+
+    async def stage_privacy_reject(self, ctx):
+        import asyncio as _asyncio
+        from privacy import policy as _policy
+
+        by = (ctx.payload.get("_approval") or {}).get("by") or "reviewer"
+        n = await _asyncio.to_thread(_policy.set_status_for_ids, ctx.payload.get("policy_ids") or [], "rejected", by)
+        return Done(output={"rejected": n}, summary=f"Masking suggestions rejected for {n} column(s)", final=True)
+
+
 class Marcus(BaseAgent):
     id, name, team = "marcus", "Marcus", "data"
-    skills = "Turns validated results into insights and actions"
+    skills = "Turns validated results into insights and actions; proposes client specialist agents"
     timeout_s = 180
 
     SYSTEM = """You are Marcus, a business strategist. Base every statement on the data given; never invent numbers.
@@ -194,6 +254,9 @@ Reply with JSON only:
 
     async def stage_start(self, ctx):
         p = ctx.payload
+        if ctx.task["kind"] == "propose_agents":
+            from knowledge.agents import propose
+            return await propose(ctx)
         if ctx.task["kind"] == "instruction":
             return Done(summary="Getting the data from Sarah first",
                         handoffs=[Handoff("sarah", "answer_question", {**carry(p, *CTX), "question": p.get("instruction")},
@@ -214,6 +277,15 @@ Reply with JSON only:
                     handoffs=[Handoff("maya", "compose_answer",
                                       {**carry(p, *CTX, "sql", "explanation", "result", "quality", "attempts"),
                                        "insights": insights}, "Write and deliver the answer")])
+
+
+    async def stage_activate_agents(self, ctx):
+        from knowledge.agents import activate
+        return await activate(ctx)
+
+    async def stage_reject_agents(self, ctx):
+        from knowledge.agents import reject
+        return await reject(ctx)
 
 
 class Maya(BaseAgent):
@@ -240,8 +312,13 @@ Reply with JSON only: {{"answer": "<markdown answer>"}}"""
                 answer = await self._translate(ctx, answer, language)
         else:
             await ctx.activity(f"Writing the answer in {language}…")
+            system = self.SYSTEM.format(language=language)
+            persona = p.get("persona") or {}
+            if persona.get("name"):
+                system += (f"\nWrite as {persona['name']}, the client's {persona.get('role') or 'specialist'}, "
+                           "using the client's own terms.")
             reply = await ctx.llm(
-                self.SYSTEM.format(language=language),
+                system,
                 f"QUESTION: {p.get('question')}\n\nRESULT ({result.get('row_count')} rows):\n{_preview(result, 20)}"
                 f"\n\nINSIGHTS:\n{json.dumps(p.get('insights', {}))[:4000]}", purpose="compose_answer", expect_json=True)
             answer = reply.get("answer", "") if isinstance(reply, dict) else str(reply)
@@ -255,6 +332,7 @@ Reply with JSON only: {{"answer": "<markdown answer>"}}"""
             "headline": insights.get("headline"), "insights": insights.get("insights", []),
             "caveats": insights.get("caveats", []), "quality": p.get("quality"),
             "attempts": p.get("attempts"), "cannot_answer": p.get("cannot_answer"),
+            "agent": (p.get("persona") or {}).get("name"),
         }
         deliver = p.get("deliver") or {}
         if deliver.get("channel") == "whatsapp" and deliver.get("to"):

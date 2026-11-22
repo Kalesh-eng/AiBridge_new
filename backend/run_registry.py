@@ -49,6 +49,11 @@ def get_run(run_id: str) -> Optional[dict]:
 def append_log(run_id: str, line: str) -> None:
     """Thread-safe log append. Each line is timestamped for the stream."""
     ts = datetime.now().strftime("%H:%M:%S")
+    try:
+        from privacy import redact_line
+        line = redact_line(line)  # no emails/phones/IDs/tokens in the live log
+    except Exception:
+        pass
     with _lock:
         run = _runs.get(run_id)
         if run is not None:

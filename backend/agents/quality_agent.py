@@ -216,6 +216,16 @@ def _ensure_audit_table(config: dict, warehouse_schema: str):
         print(f"[QualityAgent] Could not create audit table: {e}")
 
 
+def _privacy_mask(row_data):
+    """Quarantined rows are stored with sensitive values masked (dq_audit_log)."""
+    try:
+        from privacy import mask_record
+        return mask_record(row_data, audience="log") if isinstance(row_data, dict) else row_data
+    except Exception as e:
+        print(f"[Privacy] audit masking unavailable: {e}")
+        return {"note": "row withheld: masking unavailable"}
+
+
 def _write_audit_records(config: dict, warehouse_schema: str, records: list):
     """Write bad records to dq_audit_log."""
     if not records:
@@ -237,7 +247,7 @@ def _write_audit_records(config: dict, warehouse_schema: str, records: list):
                 rec.get("column_name", ""),
                 rec.get("issue_type", ""),
                 rec.get("reason", ""),
-                json.dumps(rec.get("row_data", {})),
+                json.dumps(_privacy_mask(rec.get("row_data", {}))),
                 rec.get("check_type", "")
             ))
         conn.commit()

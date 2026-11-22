@@ -126,6 +126,13 @@ def chat(system: str, user: str, max_tokens: int = 1024,
     Raises:
         RuntimeError if all providers fail
     """
+    # privacy: PII never leaves for the provider; originals are put back in the reply
+    _mapping = {}
+    try:
+        from privacy import guard_prompt
+        (system, user), _mapping = guard_prompt(system, user)
+    except Exception as _e:
+        logger.warning(f"[Privacy] prompt guard unavailable: {_e}")
     target = (provider or PRIMARY).lower()
     fn = _PROVIDERS.get(target)
     if not fn:
@@ -134,7 +141,7 @@ def chat(system: str, user: str, max_tokens: int = 1024,
 
     try:
         logger.debug(f"[llm_client] calling provider={target}")
-        return fn(system, user, max_tokens)
+        return _restore(fn(system, user, max_tokens), _mapping)
 
     except Exception as e:
         logger.warning(f"[llm_client] {target} failed: {e}")
@@ -144,11 +151,18 @@ def chat(system: str, user: str, max_tokens: int = 1024,
             if fallback_fn:
                 logger.info(f"[llm_client] falling back to {FALLBACK}")
                 try:
-                    return fallback_fn(system, user, max_tokens)
+                    return _restore(fallback_fn(system, user, max_tokens), _mapping)
                 except Exception as fe:
                     logger.error(f"[llm_client] fallback {FALLBACK} also failed: {fe}")
 
         raise RuntimeError(f"LLM call failed (provider={target}): {e}") from e
+
+
+def _restore(reply, mapping):
+    if not mapping:
+        return reply
+    from privacy import restore
+    return restore(reply, mapping)
 
 
 def active_provider() -> str:

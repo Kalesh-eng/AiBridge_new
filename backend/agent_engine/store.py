@@ -435,6 +435,11 @@ class Store:
     # ---------------------------------------------------------------- comms
     def add_comm(self, from_agent: str, to_agent: str, message: str,
                  message_type: str = "update", priority: str = "normal") -> dict:
+        try:
+            from privacy import redact_line
+            message = redact_line(message)
+        except Exception:
+            pass
         with self.cursor() as cur:
             cur.execute(
                 "INSERT INTO public.agent_comms (id, from_agent, to_agent, message, message_type, priority, "

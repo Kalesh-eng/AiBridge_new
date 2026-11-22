@@ -385,6 +385,8 @@ class MessageRouter:
     async def _translate_to_english(self, text: str) -> tuple[str, str]:
         if text.isascii():
             return text, "en"
+        from privacy import guard_prompt, restore
+        (text,), _mapping = guard_prompt(text)  # PII stays here; placeholders go to the provider
         try:
             import openai, json
             client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
@@ -406,7 +408,7 @@ class MessageRouter:
                 response_format={"type": "json_object"}
             )
             result = json.loads(response.choices[0].message.content)
-            return result.get("english", text), result.get("detected_lang", "en")
+            return restore(result.get("english", text), _mapping), result.get("detected_lang", "en")
         except Exception as e:
             print(f"[Router] Translation error: {e}")
             return text, "en"
@@ -414,6 +416,9 @@ class MessageRouter:
     async def _translate_from_english(self, text: str, target_lang: str) -> str:
         if target_lang == "en":
             return text
+        from privacy import guard_prompt, restore
+        original = text
+        (text,), _mapping = guard_prompt(text)
         try:
             import openai
             client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
@@ -431,7 +436,7 @@ class MessageRouter:
                     {"role": "user", "content": text}
                 ]
             )
-            return response.choices[0].message.content.strip()
+            return restore(response.choices[0].message.content.strip(), _mapping)
         except Exception as e:
             print(f"[Router] Reverse-translation error: {e}")
-            return text
+            return original

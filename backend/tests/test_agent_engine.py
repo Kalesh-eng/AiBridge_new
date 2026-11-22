@@ -51,6 +51,15 @@ CREATE TABLE pipelines (id varchar PRIMARY KEY, name varchar, connector_id varch
   warehouse_schema varchar);
 CREATE SCHEMA warehouse;
 CREATE TABLE warehouse.fact_listing (listing_id int, brand text, fuel_type text, price text);
+CREATE SCHEMA crm;
+CREATE TABLE crm.customers (customer_id int, full_name text, email text, mobile_no text, pan_number text,
+  aadhaar text, card_no text, city text, plan text);
+INSERT INTO crm.customers VALUES
+  (1,'Kalesh Venna','kalesh@example.com','9876543210','ABCPE1234F','234567890124','4111111111111111','Bengaluru','Gold'),
+  (2,'Ravi Kumar','ravi.k@example.in','9123456780','BQKPR5678M','234567890124','5500000000000004','Hyderabad','Silver'),
+  (3,'Anita Rao','anita@example.org','8765432109','CXRPA4321K','234567890124','4012888888881881','Chennai','Gold');
+CREATE SCHEMA staging;
+CREATE TABLE staging.stg_customers AS SELECT * FROM crm.customers;
 INSERT INTO warehouse.fact_listing VALUES
   (1,'Maruti','Petrol','$5,50,000'), (2,'Hyundai','Diesel','$8,20,000'),
   (3,'Maruti','Petrol','$4,90,000'), (4,'Tata','Electric','$12,40,000');
@@ -94,6 +103,9 @@ def env(tmp_path_factory):
                     "'warehouse',true)", (parts.get("host", "localhost"), int(parts.get("port", 5432)), TEST_DB,
                                           parts.get("user", "postgres"), parts.get("password", "")))
         cur.execute("INSERT INTO pipelines VALUES ('p-cars','Used cars','c-wh','c-wh','warehouse')")
+        cur.execute("INSERT INTO connectors VALUES ('c-crm','w1','CRM PG','postgres','both',%s,%s,%s,%s,%s,"
+                    "'crm',true)", (parts.get("host", "localhost"), int(parts.get("port", 5432)), TEST_DB,
+                                    parts.get("user", "postgres"), parts.get("password", "")))
 
     repo = tmp_path_factory.mktemp("repo")
     (repo / "tests").mkdir()
@@ -124,10 +136,33 @@ def env(tmp_path_factory):
 
 
 EVENTS: list = []
+PROMPTS: list = []
 ETL_CALLS: list = []
 
 
 async def fake_llm(system, prompt, purpose="", agent=""):
+    PROMPTS.append(system + "\n" + prompt)
+    if purpose == "propose_agents":
+        assert "Claims above" in prompt and "Loss ratio" in prompt and "Table customers" in prompt
+        return json.dumps({"domain": "Motor insurance", "agents": [
+            {"name": "Priya", "role": "Claims Analyst", "emoji": "🧾", "persona": "Precise and calm.",
+             "responsibilities": ["Track claim approvals"], "kpis": ["Loss ratio"],
+             "sample_questions": ["What is our loss ratio by plan?"], "tables": ["customers"]},
+            {"name": "Arjun", "role": "Retention Lead", "emoji": "🤝", "persona": "Warm, practical.",
+             "responsibilities": ["Renewals"], "kpis": [], "sample_questions": ["Who is at risk?"], "tables": []}]})
+    if purpose == "specialist_route":
+        if "approval" in prompt.split("QUESTION:")[-1].lower():
+            return json.dumps({"mode": "knowledge", "answer": "Claims above ₹5,00,000 need a senior adjuster [1].",
+                               "definitions_used": []})
+        return json.dumps({"mode": "data", "data_question": "Count Gold plan customers per city (Loss ratio not needed)",
+                           "definitions_used": ["Gold plan"]})
+    if purpose == "nl2sql" and "Gold plan customers per city" in prompt:
+        assert "BUSINESS CONTEXT" in prompt and "Loss ratio = claims paid / premiums earned" in prompt
+        return json.dumps({"sql": "SELECT city, COUNT(*) AS customers FROM crm.customers WHERE plan='Gold' "
+                                  "GROUP BY city ORDER BY city"})
+    if purpose == "nl2sql" and "crm.customers" in prompt:
+        return json.dumps({"sql": "SELECT full_name, email, mobile_no, pan_number, city FROM crm.customers "
+                                  "ORDER BY customer_id", "explanation": "Customer list"})
     if purpose == "nl2sql":
         return json.dumps({"sql": "SELECT fuel_type, COUNT(*) AS listings, "
                                   "AVG(CAST(REPLACE(REPLACE(price,'$',''),',','') AS NUMERIC)) AS avg_price "
@@ -283,8 +318,13 @@ def client(env):
         yield
         await runtime.stop()
 
+    from knowledge.api import router as knowledge_router
+    from privacy.api import router as privacy_router
+
     app = FastAPI(lifespan=lifespan)
     app.include_router(router)
+    app.include_router(privacy_router)
+    app.include_router(knowledge_router)
     with TestClient(app) as c:
         yield c
     server.should_exit = True
@@ -439,3 +479,163 @@ def test_cancel_waiting_task(client, env):
     task_id = item["task_id"]
     assert client.post(f"/agents/engine/tasks/{task_id}/cancel").json()["status"] == "cancelled"
     assert db(env, "SELECT status FROM hil_queue WHERE id=%s", item["id"])[0][0] == "rejected"
+
+
+# ------------------------------------------------------------- data masking
+def test_quinn_scans_and_masking_needs_approval(client, env):
+    r = client.post("/privacy/scan", json={"connector_id": "c-crm"})
+    assert r.json()["mode"] == "agent", r.text
+    item = pending(client, r.json()["workflow_id"])
+    found = {(f["column_name"], f["level"]) for f in item["details"]["privacy"]}
+    assert {("email", "confidential"), ("mobile_no", "confidential"), ("full_name", "confidential"),
+            ("pan_number", "restricted"), ("aadhaar", "restricted"), ("card_no", "restricted")} <= found
+    assert not any(f[0] in ("city", "plan", "customer_id") for f in found)
+    # nothing is masked until approved
+    assert client.get("/privacy/policies?connector_id=c-crm&status=active").json()["policies"] == []
+    client.post(f"/agents/engine/approvals/{item['id']}/approve", json={})
+    wait_wf(client, r.json()["workflow_id"], lambda w: w["state"] in ("done", "failed"))
+    active = client.get("/privacy/policies?connector_id=c-crm&status=active").json()["policies"]
+    assert len(active) >= 6
+    restricted = [p for p in active if p["level"] == "restricted"]
+    assert all(p["mask_at_load"] for p in restricted)
+
+
+def test_ai_never_sees_raw_pii_and_results_are_masked_by_role(client, env):
+    from privacy import policy
+
+    policy.invalidate()
+    PROMPTS.clear()
+    r = client.post("/agents/engine/tasks", json={"agent": "sarah", "connector_id": "c-crm",
+                                                   "instruction": "List our customers"})
+    wf = wait_wf(client, r.json()["workflow_id"], lambda w: w["state"] in ("done", "failed"))
+    assert wf["state"] == "done", wf
+    everything_sent = "\n".join(PROMPTS)
+    for raw in ("kalesh@example.com", "9876543210", "ABCPE1234F", "Kalesh Venna"):
+        assert raw not in everything_sent, f"{raw} reached the AI"
+    # analyst (default: not a workspace owner) sees masked values
+    first = wf["final"]["rows"][0]
+    assert first[0] == "K*** V***" and first[1] == "k****@example.com" and first[3] == "XXXXX1234X"
+    assert first[4] == "Bengaluru"  # non-sensitive untouched
+    # an admin sees confidential values, never restricted ones
+    db(env, "INSERT INTO privacy_roles (user_id, role) VALUES ('user-1','admin')")
+    wf2 = client.get(f"/agents/engine/workflows/{r.json()['workflow_id']}").json()
+    admin_row = wf2["final"]["rows"][0]
+    assert admin_row[1] == "kalesh@example.com" and admin_row[3] == "XXXXX1234X"
+    db(env, "DELETE FROM privacy_roles WHERE user_id='user-1'")
+
+
+def test_preview_shows_what_each_audience_sees(client):
+    r = client.post("/privacy/preview", json={"connector_id": "c-crm", "table": "customers"}).json()
+    cols = r["columns"]
+    email = cols.index("email")
+    assert r["analyst"][0][email] == "k****@example.com" and r["ai"][0][email] == "k****@example.com"
+    assert "email" in r["masked_for_analyst"] and "city" not in r["masked_for_analyst"]
+
+
+def test_warehouse_gets_masked_data_at_load(client, env):
+    import privacy
+
+    parts = dict(p.split("=", 1) for p in env["base"].split())
+    target = {"connector_type": "postgres", "host": parts.get("host"), "port": int(parts.get("port", 5432)),
+              "database": TEST_DB, "username": parts.get("user"), "password": parts.get("password", "")}
+    n = privacy.mask_staging(target, "staging", "c-crm", ["customers"], log=lambda m: None)
+    assert n > 0
+    pans = [r[0] for r in db(env, "SELECT pan_number FROM staging.stg_customers ORDER BY customer_id")]
+    assert pans[0] == "XXXXX1234X" and not any(p.startswith("ABC") for p in pans)
+    cards = [r[0] for r in db(env, "SELECT card_no FROM staging.stg_customers")]
+    assert all(c.startswith("**** **** ****") for c in cards)
+    emails = [r[0] for r in db(env, "SELECT email FROM staging.stg_customers")]
+    assert "kalesh@example.com" in emails  # confidential: masked on read, not at load
+
+
+def test_prompt_guard_round_trip():
+    from privacy import guard_prompt, restore
+
+    (p,), m = guard_prompt("orders for kalesh@example.com, PAN ABCPE1234F")
+    assert "kalesh@example.com" not in p and "ABCPE1234F" not in p
+    assert restore(f"SELECT * FROM o WHERE email = '{list(m)[0]}'", m).endswith("'kalesh@example.com'")
+
+
+# ---------------------------------------------------------- context agents
+def test_knowledge_base_ingest_and_search(client):
+    doc = ("Motor Claims Policy\n\nClaims above ₹5,00,000 need senior adjuster approval before payment.\n\n"
+           "Gold plan customers get roadside assistance and a 48-hour claim decision.")
+    r = client.post("/knowledge/upload", files={"file": ("claims_policy.txt", doc.encode(), "text/plain")})
+    assert r.status_code == 200, r.text
+    assert r.json()["chunks"] >= 1
+    r = client.post("/knowledge/kpis", json={"name": "Loss ratio", "formula": "claims paid / premiums earned",
+                                            "unit": "%", "target": "below 65%", "alert_threshold": "70%"})
+    assert r.status_code == 200, r.text
+    r = client.post("/knowledge/schema", json={"connector_id": "c-crm"})
+    assert r.status_code == 200, r.text
+    hits = client.get("/knowledge/search", params={"q": "who approves big claims?"}).json()["results"]
+    assert hits and "senior adjuster" in hits[0]["text"]
+    sources = client.get("/knowledge/sources").json()["sources"]
+    assert {s["kind"] for s in sources} == {"document", "schema"}
+    schema_src = next(s for s in sources if s["kind"] == "schema")
+    # the schema digest never stores raw personal data
+    from knowledge import store as kb
+    text = "\n".join(c["text"] for c in kb.search(sources[0]["workspace_id"], "email customers table", 10))
+    assert "kalesh@example.com" not in text and "ABCPE1234F" not in text
+
+
+def test_marcus_proposes_specialists_and_they_go_live(client, env):
+    r = client.post("/knowledge/propose-agents", json={"connector_id": "c-crm"})
+    wf_id = r.json()["workflow_id"]
+    item = pending(client, wf_id)
+    assert item["agent_name"] == "Marcus"
+    assert [a["name"] for a in item["details"]["agents"]] == ["Priya", "Arjun"]
+    assert client.get("/knowledge/agents").json()["agents"][0]["status"] == "proposed"
+    client.post(f"/agents/engine/approvals/{item['id']}/approve", json={})
+    wait_wf(client, wf_id, lambda w: w["state"] in ("done", "failed"))
+    agents = client.get("/knowledge/agents").json()["agents"]
+    assert {a["status"] for a in agents} == {"active"} and all(a["engine_key"] for a in agents)
+    rows = db(env, "SELECT name, layer, status FROM ai_agents WHERE layer='client' ORDER BY name")
+    assert rows == [("Arjun", "client", "online"), ("Priya", "client", "online")]
+    roster = {a["name"] for a in client.get("/agents/engine/roster").json()["agents"]}
+    assert {"Priya", "Arjun"} <= roster
+
+
+def _priya_key(client):
+    return next(a["engine_key"] for a in client.get("/knowledge/agents").json()["agents"] if a["name"] == "Priya")
+
+
+def test_specialist_answers_policy_questions_from_documents(client):
+    r = client.post("/agents/engine/tasks", json={"agent": _priya_key(client),
+                                                   "instruction": "Which claims need senior approval?"})
+    wf = wait_wf(client, r.json()["workflow_id"], lambda w: w["state"] in ("done", "failed"))
+    assert wf["state"] == "done", wf
+    assert "senior adjuster" in wf["final"]["answer"]
+    assert wf["final"]["sources"][0]["title"] == "claims_policy.txt"
+
+
+def test_specialist_briefs_data_team_with_client_definitions(client):
+    r = client.post("/agents/engine/tasks", json={"agent": _priya_key(client),
+                                                   "instruction": "How many Gold customers do we have per city?"})
+    wf = wait_wf(client, r.json()["workflow_id"], lambda w: w["state"] in ("done", "failed"))
+    assert wf["state"] == "done", wf
+    agents = [s["agent"] for s in wf["steps"]]
+    assert agents[0].startswith("ca_") and agents[1:] == ["sarah", "quinn", "marcus", "maya"]
+    assert wf["final"]["agent"] == "Priya"
+    assert sorted(r[0] for r in wf["final"]["rows"]) == ["Bengaluru", "Chennai"]
+
+
+def test_retire_specialist(client, env):
+    arjun = next(a for a in client.get("/knowledge/agents").json()["agents"] if a["name"] == "Arjun")
+    assert client.post(f"/knowledge/agents/{arjun['id']}/retire").status_code == 200
+    assert "Arjun" not in {a["name"] for a in client.get("/agents/engine/roster").json()["agents"]}
+    assert db(env, "SELECT status FROM ai_agents WHERE name='Arjun'")[0][0] == "retired"
+
+
+def test_website_reader_blocks_private_addresses():
+    from knowledge import ingest
+
+    for url in ("http://localhost:8888", "http://127.0.0.1/admin", "http://192.168.1.5"):
+        try:
+            ingest.fetch_site(url)
+            raise AssertionError(f"{url} should be refused")
+        except ingest.IngestError:
+            pass
+    text, title = ingest.html_to_text("<html><title>Acme Insurance</title><body><nav>menu</nav>"
+                                      "<h1>Motor cover</h1><p>We settle claims in 48 hours.</p><script>x()</script></body></html>")
+    assert title == "Acme Insurance" and "48 hours" in text and "x()" not in text

@@ -57,7 +57,11 @@ from agents import (
 
 load_dotenv()
 from agents.messaging.routes import router as messaging_router
+import logging
 from agent_engine import runtime as agent_runtime, router as agent_engine_router
+import privacy
+from privacy.api import router as privacy_router
+from knowledge.api import router as knowledge_router
 app = FastAPI(title="AIBridge API", version="1.8.0")
 
 app.add_middleware(
@@ -67,6 +71,25 @@ app.add_middleware(
 )
 app.include_router(messaging_router)
 app.include_router(agent_engine_router)
+app.include_router(privacy_router)
+app.include_router(knowledge_router)
+
+
+class _RedactTokens(logging.Filter):
+    """uvicorn's access log prints ?token=<jwt>; never write login tokens to the terminal."""
+    def filter(self, record):
+        try:
+            from privacy.mask import redact_secrets
+            if record.args:
+                record.args = tuple(redact_secrets(a) if isinstance(a, str) else a for a in record.args)
+            record.msg = redact_secrets(str(record.msg))
+        except Exception:
+            pass
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactTokens())
+logging.getLogger("uvicorn.error").addFilter(_RedactTokens())
 
 
 @app.on_event("startup")
@@ -1523,6 +1546,18 @@ def _run_pipeline_execution(pipeline_id: str, tables_override: list,
     print(f"[Pipeline] {quality_emoji} Pre-load quality: {quality_score}% "
           f"({quality_status}){f' — {removed} bad rows quarantined' if removed else ''}")
 
+    # ── Privacy: mask restricted columns in staging BEFORE the warehouse load ──
+    try:
+        _masked = privacy.mask_staging(target_config, staging_schema, pipeline.connector_id,
+                                       source_tables, log=print)
+        if _masked:
+            print(f"[Privacy] 🔒 {_masked} sensitive value(s) masked in staging — warehouse gets masked data only")
+    except Exception as e:
+        # fail closed: never load unmasked restricted data into the warehouse
+        print(f"[Privacy] ✗ masking at load failed: {e}")
+        return {"success": False, "staging": staging_result, "warehouse": None,
+                "message": f"✗ Stopped before warehouse load: sensitive-data masking failed ({e})"}
+
     # ── Auto-create intermediate staging tables BEFORE ExecutionAgent ────────
     # Generic: detects missing staging tables from SQL scripts, creates them
     # from raw staging via SELECT DISTINCT using data model column hints
@@ -1994,13 +2029,20 @@ def run_sql(req: SQLRunRequest, current_user=Depends(get_current_user),
                 if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
                     return None
                 return v
+            _rows = [[_safe(v) for v in r.values()] for r in rows]
+            _role = privacy.role_of(current_user)
             return {"success": True, "columns": columns,
-                    "rows": [[_safe(v) for v in r.values()] for r in rows], "row_count": len(rows)}
+                    "rows": privacy.mask_rows(columns, _rows, audience="user", role=_role),
+                    "row_count": len(rows),
+                    "masked_columns": privacy.masked_columns(columns, audience="user", role=_role)}
         else:
             con    = duckdb.connect(os.getenv("DUCKDB_PATH", "./aibridge.duckdb"))
             result = con.execute(req.sql).fetchdf(); con.close()
-            return {"success": True, "columns": list(result.columns),
-                    "rows": result.values.tolist(), "row_count": len(result)}
+            _cols, _role = list(result.columns), privacy.role_of(current_user)
+            return {"success": True, "columns": _cols,
+                    "rows": privacy.mask_rows(_cols, result.values.tolist(), audience="user", role=_role),
+                    "row_count": len(result),
+                    "masked_columns": privacy.masked_columns(_cols, audience="user", role=_role)}
     except HTTPException: raise
     except Exception as e: raise HTTPException(status_code=400, detail=str(e))
 
@@ -4359,13 +4401,16 @@ RULES:
                         columns = list(_exec_r.keys())
                         results = _exec_r.fetchmany(50)
 
-                    # Format results
+                    # Format results — the AI only ever sees masked values
+                    _ai_rows = privacy.mask_rows(columns, [list(r) for r in results], audience="ai")
                     result_text = " | ".join(columns) + "\n"
                     result_text += "-" * 40 + "\n"
-                    for row in results:
+                    for row in _ai_rows:
                         result_text += " | ".join(str(v) for v in row) + "\n"
 
-                    sql_result = {"sql": sql, "columns": columns, "rows": [[str(v) for v in r] for r in results]}
+                    _user_rows = privacy.mask_rows(columns, [list(r) for r in results], audience="user",
+                                                   role=privacy.role_of(current_user))
+                    sql_result = {"sql": sql, "columns": columns, "rows": [[str(v) for v in r] for r in _user_rows]}
 
                     # Ask AI to interpret results
                     interpret_prompt = f"""The user asked: {req.message}
@@ -4825,7 +4870,7 @@ async def get_recommendations(req: RecommendRequest,
         if req.columns and req.sample_rows:
             data_summary = "Query results:\n"
             data_summary += " | ".join(req.columns) + "\n"
-            for row in req.sample_rows[:15]:
+            for row in privacy.mask_rows(req.columns, [list(r) for r in req.sample_rows[:15]], audience="ai"):
                 data_summary += " | ".join(str(v) for v in row) + "\n"
 
         prompt = (

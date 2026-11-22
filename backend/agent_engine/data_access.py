@@ -122,6 +122,13 @@ def _schema_text_sync(src: Dict[str, Any]) -> str:
                                     samples[col].append(text)
                 except psycopg2.Error:
                     conn.rollback()
+                try:  # the AI never sees raw sample values of sensitive columns
+                    from privacy import mask_rows
+                    for col in list(samples):
+                        samples[col] = [str(v) for v in
+                                        (r[0] for r in mask_rows([col], [[x] for x in samples[col]], audience="ai"))]
+                except Exception:
+                    samples = {c: [] for c in samples}
                 parts = []
                 for col, typ in cols:
                     part = f"{col} {typ}"

@@ -26,6 +26,7 @@ class AgentRuntime:
         self._last_dev_cycle_day: Optional[str] = None
         self._last_reset_day: Optional[str] = None
         self.missing_agents: List[str] = []
+        self.client_rows: Dict[str, Dict[str, Any]] = {}
 
     # ------------------------------------------------------------ lifecycle
     def register(self, cls: Type[BaseAgent]) -> None:
@@ -54,6 +55,7 @@ class AgentRuntime:
         if self.missing_agents:
             log.warning("[agents] no ai_agents row for: %s — their status won't show in Mission Control",
                         ", ".join(self.missing_agents))
+        await self._load_client_agents()
         requeued = await asyncio.to_thread(store.requeue_interrupted)
         await asyncio.to_thread(store.reset_stale_status)
 
@@ -62,6 +64,47 @@ class AgentRuntime:
             self._tasks.append(asyncio.create_task(self._worker(key), name=f"agent:{key}"))
         self._tasks.append(asyncio.create_task(self._scheduler(), name="agent:scheduler"))
         print(f"[Agents] engine online — {len(self.agents)} agents, {requeued} task(s) resumed")
+
+    # ------------------------------------------------------ client agents
+    async def _load_client_agents(self) -> None:
+        """Specialists approved for client workspaces (knowledge.client_agents, status active)."""
+        try:
+            from knowledge import store as kb
+
+            rows = await asyncio.to_thread(kb.list_client_agents, None, "active")
+        except Exception as exc:
+            log.warning("[agents] client specialists not loaded: %s", exc)
+            return
+        for row in rows:
+            self._register_client_agent(row)
+
+    def _register_client_agent(self, row: Dict[str, Any]) -> Optional[str]:
+        from knowledge.agents import ClientAgent
+
+        agent = ClientAgent(self, row)
+        if agent.id in self.agents:
+            return agent.id
+        self.agents[agent.id] = agent
+        self._wake[agent.id] = asyncio.Event()
+        if row.get("ai_agent_id"):
+            store.agent_ids[agent.id] = row["ai_agent_id"]
+        store.agent_names[agent.id] = row["name"]
+        self.client_rows[agent.id] = row
+        return agent.id
+
+    async def add_client_agent(self, row: Dict[str, Any]) -> None:
+        """Bring a newly approved specialist online without a restart."""
+        key = self._register_client_agent(row)
+        if key and self._running and not any(t.get_name() == f"agent:{key}" for t in self._tasks):
+            self._tasks.append(asyncio.create_task(self._worker(key), name=f"agent:{key}"))
+            await self._status(key, "online", None)
+
+    async def retire_client_agent(self, key: str) -> None:
+        for t in self._tasks:
+            if t.get_name() == f"agent:{key}":
+                t.cancel()
+        self.agents.pop(key, None)
+        self.client_rows.pop(key, None)
 
     async def stop(self) -> None:
         self._running = False
@@ -268,10 +311,17 @@ class AgentRuntime:
             log.warning("[agents] could not log comm: %s", exc)
         await broadcast.send({"type": "comm", "from_agent": sender, "to_agent": to, "message": message})
 
-    def roster(self) -> List[Dict[str, Any]]:
-        return [{"key": a.id, "name": store.display(a.id), "team": a.team,
-                 "agent_id": store.agent_ids.get(a.id), "skills": getattr(a, "skills", "")}
-                for a in self.agents.values()]
+    def roster(self, workspace_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Built-in agents plus the specialists of this workspace."""
+        out = []
+        for a in self.agents.values():
+            row = self.client_rows.get(a.id)
+            if row and workspace_id and row.get("workspace_id") != workspace_id:
+                continue
+            out.append({"key": a.id, "name": store.display(a.id), "team": a.team,
+                        "agent_id": store.agent_ids.get(a.id), "skills": getattr(a, "skills", ""),
+                        "client_agent_id": row.get("id") if row else None})
+        return out
 
     # ------------------------------------------------------------ schedules
     async def _scheduler(self) -> None:

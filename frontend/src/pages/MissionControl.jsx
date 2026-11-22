@@ -21,7 +21,8 @@ const ENGINE_KEYS = {
   'dev (etl)': 'dev_etl', 'dev etl': 'dev_etl', 'monitor agent': 'monitor', 'test agent': 'test',
   'dev agent': 'dev', 'qa agent': 'qa', 'sales agent': 'sales',
 }
-const engineKey = (agent) => agent?.key || ENGINE_KEYS[(agent?.name || '').toLowerCase()] || null
+const engineKey = (agent, rosterKeys = {}) =>
+  agent?.key || rosterKeys[agent?.id] || ENGINE_KEYS[(agent?.name || '').toLowerCase()] || null
 const DATA_TEAM = ['sarah', 'quinn', 'marcus', 'maya']
 
 // What an approval is about: SQL scripts, a code diff, a data model or a draft
@@ -46,6 +47,32 @@ function HilDetails({ item }) {
           <pre style={pre}>{sc.sql}</pre>
         </details>
       ))}
+      {d.privacy && (
+        <table style={{ borderCollapse:'collapse', fontSize:11, marginBottom:6 }}>
+          <thead><tr>{['Column','Type','Level','Masking','In warehouse'].map(h => (
+            <th key={h} style={{ textAlign:'left', padding:'3px 10px 3px 0', color:'#6B7280' }}>{h}</th>))}</tr></thead>
+          <tbody>{d.privacy.map(c => (
+            <tr key={c.id}>
+              <td style={{ padding:'2px 10px 2px 0' }}><b>{c.table_name}</b>.{c.column_name}</td>
+              <td style={{ padding:'2px 10px 2px 0' }}>{c.label}</td>
+              <td style={{ padding:'2px 10px 2px 0', color: c.level === 'restricted' ? '#B91C1C' : '#B45309' }}>{c.level}</td>
+              <td style={{ padding:'2px 10px 2px 0' }}>{c.method}</td>
+              <td style={{ padding:'2px 10px 2px 0' }}>{c.mask_at_load ? 'masked at load' : 'masked on read'}</td>
+            </tr>))}</tbody>
+        </table>
+      )}
+      {d.agents && (
+        <div style={{ display:'grid', gap:8, marginBottom:6 }}>
+          {d.domain && <div><b>Client domain:</b> {d.domain}</div>}
+          {d.agents.map((a, i) => (
+            <div key={i} style={{ border:'1px solid #E5E7EB', borderRadius:6, padding:8, background:'#fff' }}>
+              <div><b>{a.emoji} {a.name}</b> — {a.role}</div>
+              <div style={{ color:'#6B7280' }}>{a.persona}</div>
+              {(a.kpis || []).length > 0 && <div>📈 Owns: {a.kpis.join(', ')}</div>}
+              {(a.sample_questions || []).slice(0, 3).map((q, j) => <div key={j} style={{ color:'#6B7280' }}>“{q}”</div>)}
+            </div>))}
+        </div>
+      )}
       {d.root_cause && <div><b>Root cause:</b> {d.root_cause}</div>}
       {d.verification && (
         <div style={{ color: d.verification.passed ? '#15803D' : '#DC2626' }}>
@@ -83,6 +110,7 @@ function workflowMessage(wf) {
     }
     if (f.insights?.length) text += '\n\n💡 ' + f.insights.map(x => x.title + (x.action ? ' → ' + x.action : '')).join('\n💡 ')
     if (f.quality) text += `\n\nQuinn: ${f.quality.verdict} (score ${f.quality.score})`
+    if (f.sources?.length) text += '\n\nSources: ' + f.sources.map(s => `[${s.n}] ${s.title}`).join(' · ')
     return text
   }
   const last = [...wf.steps].reverse().find(s => s.status === 'done' && s.result?.summary)
@@ -158,6 +186,16 @@ export default function MissionControl() {
   const [chatLoading, setChatLoading] = useState(false)
   const [assigned,    setAssigned]    = useState({})   // workflow_id -> {agent, notedWaiting}
   const [openHil,     setOpenHil]     = useState(null) // approval whose details are expanded
+  const [rosterKeys,  setRosterKeys]  = useState({})   // ai_agents.id -> engine key (incl. client specialists)
+
+  useEffect(() => {
+    const loadRoster = () => api.get('/agents/engine/roster')
+      .then(r => setRosterKeys(Object.fromEntries((r.data.agents || []).filter(a => a.agent_id).map(a => [a.agent_id, a.key]))))
+      .catch(() => {})
+    loadRoster()
+    const t = setInterval(loadRoster, 30000)
+    return () => clearInterval(t)
+  }, [])
   const [chatConnector, setChatConnector] = useState('')
   const [connectors,    setConnectors]    = useState([])
 
@@ -325,7 +363,7 @@ export default function MissionControl() {
 
   // ── Assign a task to an agent (agent engine) ──────────────────────────────
   const assignTask = async () => {
-    const key = engineKey(chatAgent)
+    const key = engineKey(chatAgent, rosterKeys)
     const text = chatMsg.trim()
     if (!text || !key) return
     if (DATA_TEAM.includes(key) && !chatConnector) {
@@ -395,6 +433,7 @@ export default function MissionControl() {
 
   const companyAgents  = agents.filter(a => a.layer === 'company')
   const internalAgents = agents.filter(a => a.layer === 'internal')
+  const clientAgents   = agents.filter(a => a.layer === 'client' && a.status !== 'retired')
   const pendingHIL     = hilQueue.filter(h => h.status === 'pending')
 
   const card = { border:'1px solid #E5E7EB', borderRadius:10, padding:'14px 16px', background:'#fff' }
@@ -511,6 +550,22 @@ export default function MissionControl() {
                 </div>
               )}
             </div>
+
+            {/* Client specialists (generated from business knowledge) */}
+            {clientAgents.length > 0 && (
+              <>
+                <div style={{ fontSize:10, fontWeight:700, color:'#6B7280', textTransform:'uppercase',
+                  letterSpacing:'0.06em', margin:'20px 0 10px' }}>
+                  🧭 Client Specialists — generated from business knowledge
+                </div>
+                <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(220px, 1fr))', gap:10 }}>
+                  {clientAgents.map(agent => (
+                    <AgentCard key={agent.id} agent={agent}
+                      onChat={() => { setChatAgent(agent); setChatHistory([]); setView('comms') }} />
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -707,7 +762,7 @@ export default function MissionControl() {
                         style={{ padding:'7px 14px', background:'#185FA5', color:'#fff',
                           border:'none', borderRadius:6, fontSize:11, cursor:'pointer',
                           fontWeight:600 }}>Send</button>
-                      {engineKey(chatAgent) && (
+                      {engineKey(chatAgent, rosterKeys) && (
                         <button onClick={assignTask} disabled={!chatMsg.trim()}
                           title="Give this agent a task to carry out (not just a chat reply)"
                           style={{ padding:'7px 12px', background:'#fff', color:'#185FA5',

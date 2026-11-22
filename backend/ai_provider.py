@@ -326,7 +326,30 @@ except Exception:
     pass
 
 
+def _privacy_guard(*texts):
+    """Scrub emails, phones, PAN, Aadhaar, cards... before they leave for an AI provider."""
+    try:
+        from privacy import guard_prompt
+        return guard_prompt(*texts)
+    except Exception as e:  # masking must never stop the app, but say so
+        print(f"[Privacy] prompt guard unavailable: {e}")
+        return list(texts), {}
+
+
+def _privacy_restore(reply, mapping):
+    if not mapping:
+        return reply
+    from privacy import restore
+    return restore(reply, mapping)
+
+
 def ask_ai(prompt: str, agent_name: str = None, pipeline_id: str = None) -> dict:
+    """Send prompt to the AI provider with PII masked (restored in the reply). Returns a JSON dict."""
+    (prompt,), mapping = _privacy_guard(prompt)
+    return _privacy_restore(_ask_ai_unguarded(prompt, agent_name=agent_name, pipeline_id=pipeline_id), mapping)
+
+
+def _ask_ai_unguarded(prompt: str, agent_name: str = None, pipeline_id: str = None) -> dict:
     """
     Send prompt to the configured AI provider. Returns parsed JSON dict.
     Automatically records token usage and USD cost to the cost log.
@@ -351,6 +374,13 @@ def ask_ai(prompt: str, agent_name: str = None, pipeline_id: str = None) -> dict
 
 
 def ask_ai_text(prompt: str, system_prompt: str = None, agent_name: str = None, pipeline_id: str = None) -> str:
+    """Send prompt to the AI provider with PII masked (restored in the reply). Returns text."""
+    (prompt, system_prompt), mapping = _privacy_guard(prompt, system_prompt)
+    return _privacy_restore(_ask_ai_text_unguarded(prompt, system_prompt=system_prompt, agent_name=agent_name,
+                                                   pipeline_id=pipeline_id), mapping)
+
+
+def _ask_ai_text_unguarded(prompt: str, system_prompt: str = None, agent_name: str = None, pipeline_id: str = None) -> str:
     """
     Send prompt to the configured AI provider. Returns raw text (not JSON).
     Used for chatbot, explanations, and natural language responses.

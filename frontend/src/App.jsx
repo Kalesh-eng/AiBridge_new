@@ -34,6 +34,7 @@ import AIBridgeNeonBI  from './pages/AIBridgeNeonBI'
 
 // Lazy-load VirtualOffice so any import error is isolated and won't crash the whole app
 const VirtualOffice = React.lazy(() => import('./pages/VirtualOffice'))
+const DataGovernance = React.lazy(() => import('./pages/DataGovernance'))
 
 const Stub = ({ name }) => (
   <div style={{ padding: 40, fontFamily: 'system-ui' }}>
@@ -110,6 +111,13 @@ function AppRoutes() {
             </div>
           }>
             <VirtualOffice />
+          </React.Suspense>
+        </PrivateRoute>
+      } />
+      <Route path="/governance"     element={
+        <PrivateRoute>
+          <React.Suspense fallback={<div style={{ padding: 40, color: '#888', fontSize: 13 }}>Loading…</div>}>
+            <DataGovernance />
           </React.Suspense>
         </PrivateRoute>
       } />

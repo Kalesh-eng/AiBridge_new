@@ -40,6 +40,19 @@ def _running() -> None:
         raise HTTPException(503, "The agent engine isn't running. Check the backend log for '[Agents]'.")
 
 
+def _mask_for(final: Optional[Dict[str, Any]], user: Any) -> Optional[Dict[str, Any]]:
+    """Answers are stored once; each viewer sees them masked for their own role."""
+    if not final or not final.get("rows"):
+        return final
+    try:
+        from privacy import mask_rows, role_of
+        out = dict(final)
+        out["rows"] = mask_rows(final.get("columns") or [], final["rows"], audience="user", role=role_of(user))
+        return out
+    except Exception:
+        return {**final, "rows": [], "note": "rows withheld: masking unavailable"}
+
+
 class TaskIn(BaseModel):
     agent: str
     instruction: str
@@ -53,10 +66,18 @@ class NoteIn(BaseModel):
     note: Optional[str] = None
 
 
+async def _workspace(user: Any) -> Optional[str]:
+    try:
+        from knowledge.store import workspace_of
+        return await asyncio.to_thread(workspace_of, user)
+    except Exception:
+        return None
+
+
 @router.get("/roster")
 async def roster(user=Depends(get_current_user)):
     _running()
-    return {"agents": runtime.roster(), "missing": runtime.missing_agents}
+    return {"agents": runtime.roster(await _workspace(user)), "missing": runtime.missing_agents}
 
 
 @router.post("/tasks")
@@ -75,6 +96,9 @@ async def create_task(body: TaskIn, user=Depends(get_current_user)):
         kind, payload["question"] = "answer_question", text
     if body.agent in DATA_AGENTS and not (body.connector_id or body.pipeline_id):
         raise HTTPException(400, "Pick a connector or pipeline for the Data Team to query.")
+    specialist = runtime.client_rows.get(body.agent)
+    if specialist and specialist.get("workspace_id") != await _workspace(user):
+        raise HTTPException(403, "That specialist belongs to another workspace.")
     try:
         task = await runtime.submit(body.agent, kind, payload, text[:300], created_by=_who(user))
     except ValueError as exc:
@@ -98,6 +122,7 @@ async def workflow(workflow_id: str, user=Depends(get_current_user)):
     final = next((t["result"] for t in steps if t["status"] == "done" and (t.get("result") or {}).get("final")), None)
     failed = next((t for t in steps if t["status"] == "failed"), None)
     open_ = [t for t in steps if t["status"] in ("queued", "running", "waiting_approval")]
+    final = _mask_for(final, user)
     if final:
         state = "done"
     elif open_:
