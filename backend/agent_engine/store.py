@@ -54,6 +54,9 @@ class Store:
     def __init__(self) -> None:
         self._pool: Optional[psycopg2.pool.ThreadedConnectionPool] = None
         self._lock = threading.Lock()
+        # psycopg2's pool raises "connection pool exhausted" instead of waiting,
+        # so a semaphore makes callers queue for a free connection.
+        self._slots: Optional[threading.BoundedSemaphore] = None
         self.agent_ids: Dict[str, str] = {}     # engine key -> ai_agents.id
         self.agent_names: Dict[str, str] = {}   # engine key -> ai_agents.name
 
@@ -61,8 +64,10 @@ class Store:
     def open(self) -> None:
         with self._lock:
             if self._pool is None:
+                size = max(2, int(os.getenv("AGENT_PG_POOL_MAX", "12")))
+                self._slots = threading.BoundedSemaphore(size)
                 self._pool = psycopg2.pool.ThreadedConnectionPool(
-                    1, 8,
+                    1, size,
                     host=settings.pg_host, port=settings.pg_port, dbname=settings.pg_db,
                     user=settings.pg_user, password=settings.pg_password,
                     connect_timeout=10,
@@ -77,16 +82,22 @@ class Store:
     @contextmanager
     def cursor(self) -> Iterator[psycopg2.extras.RealDictCursor]:
         self.open()
-        conn = self._pool.getconn()
+        if not self._slots.acquire(timeout=60):
+            raise RuntimeError("timed out waiting for a database connection")
         try:
-            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                yield cur
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+            conn = self._pool.getconn()
+            try:
+                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                    yield cur
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                # a connection broken by a restarted database is dropped, not reused
+                self._pool.putconn(conn, close=bool(conn.closed))
         finally:
-            self._pool.putconn(conn)
+            self._slots.release()
 
     @contextmanager
     def app_cursor(self) -> Iterator[psycopg2.extras.RealDictCursor]:

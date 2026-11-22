@@ -110,6 +110,8 @@ def env(tmp_path_factory):
         "PG_USER": parts.get("user", "postgres"), "PG_PASSWORD": parts.get("password", ""),
         "AGENT_REPO_DIR": str(repo), "AGENT_WORKTREE_DIR": str(repo.parent / "wt"),
         "AGENT_SELF_URL": f"http://127.0.0.1:{port}",
+        # tiny pool: 10 agents + API must queue for connections, never fail
+        "AGENT_PG_POOL_MAX": "3",
     })
     os.environ.pop("DATABASE_URL", None)
     yield {"base": base, "repo": repo, "port": port}
