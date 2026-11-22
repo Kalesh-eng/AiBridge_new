@@ -63,6 +63,22 @@ CREATE TABLE staging.stg_customers AS SELECT * FROM crm.customers;
 INSERT INTO warehouse.fact_listing VALUES
   (1,'Maruti','Petrol','$5,50,000'), (2,'Hyundai','Diesel','$8,20,000'),
   (3,'Maruti','Petrol','$4,90,000'), (4,'Tata','Electric','$12,40,000');
+CREATE SCHEMA raw_cars;
+CREATE TABLE raw_cars.brands (brand_id int PRIMARY KEY, brand_name text);
+INSERT INTO raw_cars.brands VALUES (1,'Maruti'), (2,'Hyundai'), (3,'Tata');
+CREATE TABLE raw_cars.listings (listing_id int, brand_id int, fuel_type text, price numeric, city text,
+  listed_on date, seller_email text);
+INSERT INTO raw_cars.listings
+SELECT g, 1 + g % 3,
+       CASE WHEN g <= 20 THEN 'Petrol' WHEN g <= 24 THEN 'petrol' WHEN g <= 27 THEN 'PETROL'
+            WHEN g <= 42 THEN 'Diesel' WHEN g <= 45 THEN 'diesel' WHEN g <= 53 THEN 'Electric'
+            WHEN g = 54 THEN 'electrik' WHEN g <= 58 THEN 'Hybrid' WHEN g = 59 THEN 'hybridd' ELSE 'Gas' END,
+       300000 + g * 1000, (ARRAY['Pune','Delhi','Mumbai'])[1 + g % 3], DATE '2026-01-01' + g,
+       'seller' || g || '@example.com'
+  FROM generate_series(1, 60) g;
+CREATE TABLE staging.stg_listings AS SELECT * FROM raw_cars.listings;
+INSERT INTO staging.stg_listings VALUES (61, 1, 'DIESEL', 1, 'Pune', DATE '2026-03-01', 'x@example.com'),
+                                       (62, 1, 'LPG', 1, 'Pune', DATE '2026-03-01', 'y@example.com');
 """
 
 AGENT_ROWS = [("Sarah", "internal"), ("Quinn", "internal"), ("Marcus", "internal"), ("Maya", "internal"),
@@ -106,6 +122,9 @@ def env(tmp_path_factory):
         cur.execute("INSERT INTO connectors VALUES ('c-crm','w1','CRM PG','postgres','both',%s,%s,%s,%s,%s,"
                     "'crm',true)", (parts.get("host", "localhost"), int(parts.get("port", 5432)), TEST_DB,
                                     parts.get("user", "postgres"), parts.get("password", "")))
+        cur.execute("INSERT INTO connectors VALUES ('c-cars','w1','Cars PG','postgres','source',%s,%s,%s,%s,%s,"
+                    "'raw_cars',true)", (parts.get("host", "localhost"), int(parts.get("port", 5432)), TEST_DB,
+                                         parts.get("user", "postgres"), parts.get("password", "")))
 
     repo = tmp_path_factory.mktemp("repo")
     (repo / "tests").mkdir()
@@ -156,6 +175,20 @@ async def fake_llm(system, prompt, purpose="", agent=""):
                                "definitions_used": []})
         return json.dumps({"mode": "data", "data_question": "Count Gold plan customers per city (Loss ratio not needed)",
                            "definitions_used": ["Gold plan"]})
+    if purpose == "describe_table":
+        assert "seller1@example.com" not in prompt  # sensitive samples never reach the AI
+        if "raw_cars.listings" in prompt:
+            assert "values: Diesel, Electric, Gas, Hybrid, Petrol" in prompt
+            return json.dumps({"business_name": "Car listings", "description": "Cars offered for sale.",
+                               "entity": "listing", "grain": "one row per listing",
+                               "columns": [{"name": "fuel_type", "business_name": "Fuel",
+                                            "description": "Fuel the car runs on"},
+                                           {"name": "not_a_column", "description": "ignored"}]})
+        return json.dumps({"business_name": "Brands", "description": "Car makers.", "columns": []})
+    if purpose == "category_synonyms":
+        if "fuel_type" in prompt:
+            return json.dumps({"groups": [{"canonical": "Petrol", "variants": ["Gas"]}]})
+        return json.dumps({"groups": []})
     if purpose == "nl2sql" and "Gold plan customers per city" in prompt:
         assert "BUSINESS CONTEXT" in prompt and "Loss ratio = claims paid / premiums earned" in prompt
         return json.dumps({"sql": "SELECT city, COUNT(*) AS customers FROM crm.customers WHERE plan='Gold' "
@@ -318,6 +351,7 @@ def client(env):
         yield
         await runtime.stop()
 
+    from dictionary.api import router as dictionary_router
     from knowledge.api import router as knowledge_router
     from privacy.api import router as privacy_router
 
@@ -325,6 +359,7 @@ def client(env):
     app.include_router(router)
     app.include_router(privacy_router)
     app.include_router(knowledge_router)
+    app.include_router(dictionary_router)
     with TestClient(app) as c:
         yield c
     server.should_exit = True
@@ -639,3 +674,79 @@ def test_website_reader_blocks_private_addresses():
     text, title = ingest.html_to_text("<html><title>Acme Insurance</title><body><nav>menu</nav>"
                                       "<h1>Motor cover</h1><p>We settle claims in 48 hours.</p><script>x()</script></body></html>")
     assert title == "Acme Insurance" and "48 hours" in text and "x()" not in text
+
+
+# ------------------------------------------------------------- dictionary
+def test_dictionary_profiles_links_and_proposes_value_fixes(client, env):
+    r = client.post("/dictionary/build", json={"connector_id": "c-cars"})
+    assert r.json()["mode"] == "agent", r.text
+    wf = r.json()["workflow_id"]
+    item = pending(client, wf)
+    fixes = {(m["raw_value"], m["canonical_value"], m["method"]) for m in item["details"]["value_maps"]}
+    assert {("petrol", "Petrol", "case"), ("PETROL", "Petrol", "case"), ("diesel", "Diesel", "case"),
+            ("electrik", "Electric", "fuzzy"), ("hybridd", "Hybrid", "fuzzy"), ("Gas", "Petrol", "ai")} <= fixes
+    assert not any(m["column_name"] == "city" for m in item["details"]["value_maps"])
+
+    tables = {t["table_name"]: t for t in client.get("/dictionary?connector_id=c-cars").json()["tables"]}
+    assert tables["brands"]["table_role"] == "dimension" and tables["listings"]["table_role"] == "fact"
+    cols = {c["column_name"]: c for c in tables["listings"]["columns"]}
+    assert cols["brand_id"]["references_table"] == "brands" and cols["brand_id"]["column_role"] == "foreign_key"
+    assert cols["listing_id"]["semantic_type"] == "identifier"
+    assert cols["price"]["semantic_type"] == "money" and cols["listed_on"]["column_role"] == "date"
+    assert cols["city"]["semantic_type"] == "geo" and cols["seller_email"]["semantic_type"] == "email"
+    assert cols["fuel_type"]["description"] == "Fuel the car runs on"
+    assert tables["listings"]["grain"] == "one row per listing"
+    assert cols["fuel_type"]["values_status"] == "proposed"
+
+    client.post(f"/agents/engine/approvals/{item['id']}/approve", json={})
+    wait_wf(client, wf, lambda w: w["state"] in ("done", "failed"))
+    assert client.get("/dictionary/value-maps?connector_id=c-cars&status=proposed").json()["value_maps"] == []
+    fuel = next(c for c in client.get("/dictionary?connector_id=c-cars&table=listings").json()["tables"][0]["columns"]
+                if c["column_name"] == "fuel_type")
+    assert fuel["valid_values"] == ["Diesel", "Electric", "Hybrid", "Petrol"] and fuel["values_status"] == "approved"
+
+
+def test_pipeline_standardises_values_in_staging(client, env):
+    import dictionary
+
+    parts = dict(p.split("=", 1) for p in env["base"].split())
+    target = {"connector_type": "postgres", "host": parts.get("host"), "port": int(parts.get("port", 5432)),
+              "database": TEST_DB, "username": parts.get("user"), "password": parts.get("password", "")}
+    logs = []
+    rep = dictionary.standardise_staging(target, "staging", "warehouse", "c-cars", "raw_cars", ["listings"],
+                                         pipeline_id="p-x", run_id="run-9", log=logs.append)
+    values = dict(db(env, "SELECT fuel_type, COUNT(*) FROM staging.stg_listings GROUP BY 1"))
+    assert values == {"Petrol": 28, "Diesel": 19, "Electric": 9, "Hybrid": 5, "LPG": 1}, values
+    assert rep["changed"] == 14 and [v["value"] for v in rep["new_values"]] == ["LPG"]
+    audit = db(env, "SELECT reason FROM warehouse.dq_audit_log WHERE issue_type='standardised' AND run_id='run-9'")
+    assert any("'electrik' → 'Electric'" in a[0] for a in audit) and any("'DIESEL' → 'Diesel'" in a[0] for a in audit)
+    # the new case variant was learned; nothing else changed
+    learned = client.get("/dictionary/value-maps?connector_id=c-cars&status=approved").json()["value_maps"]
+    assert any(m["raw_value"] == "DIESEL" for m in learned)
+    assert dict(db(env, "SELECT city, COUNT(*) FROM staging.stg_listings GROUP BY 1"))["Pune"] >= 20
+
+
+def test_edits_survive_and_sarah_reads_the_dictionary(client, env):
+    from dictionary import store as dstore
+
+    t = client.get("/dictionary?connector_id=c-cars&table=listings").json()["tables"][0]
+    price = next(c for c in t["columns"] if c["column_name"] == "price")
+    r = client.patch(f"/dictionary/columns/{price['id']}", json={"description": "Asking price in rupees"})
+    assert r.status_code == 200 and "description" in r.json()["edited"]
+    dstore.save_descriptions(t["id"], {"columns": [{"name": "price", "description": "AI text"}]})
+    price = next(c for c in client.get("/dictionary?connector_id=c-cars&table=listings").json()["tables"][0]["columns"]
+                 if c["column_name"] == "price")
+    assert price["description"] == "Asking price in rupees"
+
+    PROMPTS.clear()
+    r = client.post("/agents/engine/tasks", json={"agent": "sarah", "connector_id": "c-cars",
+                                                   "instruction": "Average price by fuel type"})
+    wait_wf(client, r.json()["workflow_id"], lambda w: w["state"] in ("done", "failed"))
+    sent = next(p for p in PROMPTS if "SCHEMA (" in p)
+    assert "Fuel the car runs on" in sent and "values: Diesel, Electric, Hybrid, Petrol" in sent
+    assert "'electrik'='Electric'" in sent and "Asking price in rupees" in sent
+
+    md = client.get("/dictionary/export?connector_id=c-cars&format=md").text
+    assert "Car listings" in md and "`fuel_type`" in md
+    csv_text = client.get("/dictionary/export?connector_id=c-cars").text
+    assert "seller1@example.com" not in csv_text

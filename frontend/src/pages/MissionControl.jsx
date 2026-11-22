@@ -61,6 +61,25 @@ function HilDetails({ item }) {
             </tr>))}</tbody>
         </table>
       )}
+      {d.value_maps && (
+        <div style={{ marginBottom:6 }}>
+          <table style={{ borderCollapse:'collapse', fontSize:11 }}>
+            <thead><tr>{['Column','Stored value','','Standard value','How','Rows'].map(h => (
+              <th key={h} style={{ textAlign:'left', padding:'3px 10px 3px 0', color:'#6B7280' }}>{h}</th>))}</tr></thead>
+            <tbody>{d.value_maps.slice(0, 40).map(m => (
+              <tr key={m.id}>
+                <td style={{ padding:'2px 10px 2px 0' }}><b>{m.table_name}</b>.{m.column_name}</td>
+                <td style={{ padding:'2px 10px 2px 0' }}><code>{m.raw_value}</code></td>
+                <td style={{ padding:'2px 10px 2px 0', color:'#9CA3AF' }}>→</td>
+                <td style={{ padding:'2px 10px 2px 0' }}><b>{m.canonical_value}</b></td>
+                <td style={{ padding:'2px 10px 2px 0' }}>{{ case:'case', spacing:'spacing', fuzzy:'spelling', ai:'AI: same meaning', manual:'manual' }[m.method] || m.method}</td>
+                <td style={{ padding:'2px 10px 2px 0' }}>{(m.rows_affected || 0).toLocaleString()}</td>
+              </tr>))}</tbody>
+          </table>
+          {d.value_maps.length > 40 && <div style={{ color:'#6B7280' }}>…and {d.value_maps.length - 40} more (see Data Governance → Data Dictionary)</div>}
+          <div style={{ color:'#6B7280', marginTop:4 }}>To approve only some, use Data Governance → Data Dictionary; approving here applies all that are still open.</div>
+        </div>
+      )}
       {d.agents && (
         <div style={{ display:'grid', gap:8, marginBottom:6 }}>
           {d.domain && <div><b>Client domain:</b> {d.domain}</div>}

@@ -52,7 +52,10 @@ Rules — follow all of them:
    CAST(REPLACE(REPLACE(col, '$', ''), ',', '') AS NUMERIC)
 5. Flags stored as 'Y'/'N' text are compared with 'Y'/'N', not true/false.
 6. Match literal filters to the sample values (case, spelling, codes).
-7. "Top N" questions: ORDER BY ... LIMIT N. Give computed columns clear aliases."""
+7. "Top N" questions: ORDER BY ... LIMIT N. Give computed columns clear aliases.
+8. Notes after "--" come from the client's data dictionary: follow their meaning, links and values.
+   When "stored variants" are listed for a column, filters and GROUP BY must treat each variant as its
+   standard value (e.g. CASE col WHEN 'PETROL' THEN 'Petrol' ... ELSE col END)."""
 
     async def stage_start(self, ctx):
         p = ctx.payload
@@ -150,7 +153,7 @@ def quality_checks(result: Dict[str, Any]) -> List[Dict[str, str]]:
 
 class Quinn(BaseAgent):
     id, name, team = "quinn", "Quinn", "data"
-    skills = "Checks every result before anyone sees it; scans sources for sensitive data"
+    skills = "Checks every result before anyone sees it; scans sources for sensitive data; builds the data dictionary"
     timeout_s = 600
 
     SYSTEM = """You are Quinn, a strict data-quality reviewer.
@@ -164,6 +167,12 @@ Only say "revise" for problems that change the answer."""
         p = ctx.payload
         if ctx.task["kind"] == "privacy_scan":
             return await self._privacy_scan(ctx)
+        if ctx.task["kind"] == "build_dictionary":
+            from dictionary import agent as dictionary_agent
+            return await dictionary_agent.build(ctx)
+        if ctx.task["kind"] == "describe_dictionary":
+            from dictionary import agent as dictionary_agent
+            return await dictionary_agent.describe_step(ctx)
         if ctx.task["kind"] == "instruction":  # a question asked directly to Quinn goes through the team
             return Done(summary="Passing your question to Sarah first",
                         handoffs=[Handoff("sarah", "answer_question", {**carry(p, *CTX), "question": p.get("instruction")},
@@ -232,6 +241,14 @@ Only say "revise" for problems that change the answer."""
         by = (ctx.payload.get("_approval") or {}).get("by") or "reviewer"
         n = await _asyncio.to_thread(_policy.set_status_for_ids, ctx.payload.get("policy_ids") or [], "active", by)
         return Done(output={"activated": n}, summary=f"Masking is now active on {n} column(s)", final=True)
+
+    async def stage_dictionary_apply(self, ctx):
+        from dictionary import agent as dictionary_agent
+        return await dictionary_agent.apply(ctx)
+
+    async def stage_dictionary_reject(self, ctx):
+        from dictionary import agent as dictionary_agent
+        return await dictionary_agent.reject(ctx)
 
     async def stage_privacy_reject(self, ctx):
         import asyncio as _asyncio

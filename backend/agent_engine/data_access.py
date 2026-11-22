@@ -75,6 +75,7 @@ def resolve_source(connector_id: Optional[str] = None, pipeline_id: Optional[str
                  "dbname": c["database_name"], "user": c["username"], "password": c["password"] or ""},
         "schemas": schemas,
         "label": label if pipeline_id else f"connector '{c['name']}'",
+        "connector_id": connector_id,
     }
 
 
@@ -87,6 +88,36 @@ def _connect(src: Dict[str, Any]):
 
 
 # ----------------------------------------------------------------- schema
+def _dictionary_notes(src: Dict[str, Any], schemas: List[str]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    if not src.get("connector_id"):
+        return {}
+    try:
+        from dictionary.store import annotations
+        return annotations(str(src["connector_id"]), schemas)
+    except Exception:
+        return {}
+
+
+def _column_note(info: Dict[str, Any]) -> str:
+    """The data dictionary's meaning, allowed values and known variants for one column."""
+    bits: List[str] = []
+    if info.get("description"):
+        bits.append(str(info["description"])[:160])
+    if info.get("references_table"):
+        bits.append(f"links to {info['references_table']}.{info['references_column']}")
+    valid = info.get("valid_values") or []
+    if valid and info.get("semantic_type") in ("category", "flag", "geo") and len(valid) <= 40:
+        bits.append("values: " + ", ".join(str(v) for v in valid))
+    variants = info.get("variants") or {}
+    if variants:
+        shown = list(variants.items())[:12]
+        bits.append("stored variants (group them with the standard value): "
+                    + ", ".join(f"'{a}'='{b}'" for a, b in shown))
+    for n in info.get("notes") or []:
+        bits.append(str(n))
+    return ("  -- " + "; ".join(bits)) if bits else ""
+
+
 def _schema_text_sync(src: Dict[str, Any]) -> str:
     lines: List[str] = []
     with _connect(src) as conn:
@@ -107,6 +138,7 @@ def _schema_text_sync(src: Dict[str, Any]) -> str:
                 if name.startswith(("stg_", "agentrt_")) or name in ("alembic_version", "dq_audit_log"):
                     continue
                 tables.setdefault((r["table_schema"], name), []).append((r["column_name"], r["data_type"]))
+            notes = _dictionary_notes(src, schemas)
             for i, ((sch, tbl), cols) in enumerate(sorted(tables.items())):
                 if i >= MAX_TABLES:
                     lines.append(f"-- ({MAX_TABLES}-table limit reached; narrow the schema)")
@@ -129,13 +161,20 @@ def _schema_text_sync(src: Dict[str, Any]) -> str:
                                         (r[0] for r in mask_rows([col], [[x] for x in samples[col]], audience="ai"))]
                 except Exception:
                     samples = {c: [] for c in samples}
+                info = notes.get((sch, tbl)) or {}
                 parts = []
                 for col, typ in cols:
                     part = f"{col} {typ}"
                     if samples.get(col):
                         part += " e.g. " + " | ".join(repr(s) for s in samples[col])
+                    part += _column_note((info.get("columns") or {}).get(col) or {})
                     parts.append(part)
-                lines.append(f"TABLE {sch}.{tbl}:\n  " + "\n  ".join(parts))
+                head = f"TABLE {sch}.{tbl}:"
+                if info.get("description"):
+                    head += f"  -- {str(info['description'])[:200]}"
+                if info.get("grain"):
+                    head += f" (one row per {str(info['grain']).replace('one row per ', '')[:80]})"
+                lines.append(head + "\n  " + "\n  ".join(parts))
     return "\n".join(lines) if lines else "-- no tables found"
 
 

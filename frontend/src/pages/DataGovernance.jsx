@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { PageHeader, PageBody } from '../components/Layout'
 import api from '../api/api'
+import DataDictionaryTab from './DataDictionaryTab'
 
-// Data Governance: sensitive-data masking + client business knowledge and specialist agents.
+// Data Governance: sensitive-data masking, data dictionary, client business knowledge and specialist agents.
 
 const card = { border: '1px solid #E5E7EB', borderRadius: 10, padding: '14px 16px', background: '#fff' }
 const label = { fontSize: 10, fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 8 }
@@ -329,15 +330,16 @@ export default function DataGovernance() {
   )
   return (
     <>
-      <PageHeader title="🛡️ Data Governance" subtitle="Sensitive-data masking, client business knowledge and specialist agents" />
+      <PageHeader title="🛡️ Data Governance" subtitle="Sensitive-data masking, data dictionary, client business knowledge and specialist agents" />
       <PageBody>
         <div style={{ borderBottom: '1px solid #E5E7EB', marginBottom: 14 }}>
           {tabBtn('privacy', '🔒 Data Privacy')}
+          {tabBtn('dictionary', '📖 Data Dictionary')}
           {tabBtn('knowledge', '🧠 Business Knowledge & Specialists')}
         </div>
-        {tab === 'privacy'
-          ? <PrivacyTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />
-          : <KnowledgeTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />}
+        {tab === 'privacy' && <PrivacyTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />}
+        {tab === 'dictionary' && <DataDictionaryTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />}
+        {tab === 'knowledge' && <KnowledgeTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />}
       </PageBody>
     </>
   )

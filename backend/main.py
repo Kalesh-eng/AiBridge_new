@@ -62,6 +62,8 @@ from agent_engine import runtime as agent_runtime, router as agent_engine_router
 import privacy
 from privacy.api import router as privacy_router
 from knowledge.api import router as knowledge_router
+from dictionary.api import router as dictionary_router
+import dictionary
 app = FastAPI(title="AIBridge API", version="1.8.0")
 
 app.add_middleware(
@@ -73,6 +75,7 @@ app.include_router(messaging_router)
 app.include_router(agent_engine_router)
 app.include_router(privacy_router)
 app.include_router(knowledge_router)
+app.include_router(dictionary_router)
 
 
 class _RedactTokens(logging.Filter):
@@ -1534,6 +1537,19 @@ def _run_pipeline_execution(pipeline_id: str, tables_override: list,
         return {"success": False, "stopped": True, "staging": staging_result,
                 "warehouse": None, "message": "Stopped after extract — staging data is loaded "
                                                "but warehouse tables were not built this run."}
+
+    # ── Data dictionary: approved value fixes in staging (e.g. 'PETROL' → 'Petrol') ──
+    # Runs before the quality checks so duplicates and rules see standard values. Never stops the load.
+    try:
+        _std = dictionary.standardise_staging(target_config, staging_schema, warehouse_schema,
+                                              pipeline.connector_id, source_schema, source_tables,
+                                              pipeline_id=pipeline_id, run_id=getattr(ctx, "run_id", None),
+                                              log=print)
+        if _std.get("changed"):
+            print(f"[Dictionary] ✓ {_std['changed']} value(s) standardised in {_std['columns']} column(s) "
+                  f"— logged to {warehouse_schema}.dq_audit_log")
+    except Exception as e:
+        print(f"[Dictionary] value fixes skipped: {e}")
 
     # ── QualityAgent — PRE-LOAD (scan staging, quarantine bad rows) ───────────
     print(f"[Pipeline] Running QualityAgent (pre-load)...")
