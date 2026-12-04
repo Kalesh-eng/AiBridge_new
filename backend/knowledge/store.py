@@ -143,13 +143,17 @@ _STOP = set("a an the of to in on for and or is are was were be by with what whi
             "show me give list tell our my we our this that these those per from at as it its do does".split())
 
 
-def search(workspace_id: str, query: str, k: int = 6) -> List[Dict[str, Any]]:
-    """Best-matching passages (Postgres full-text search, OR of the meaningful words)."""
+def search(workspace_id: str, query: str, k: int = 6,
+           source_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Best-matching passages (Postgres full-text search, OR of the meaningful words).
+    source_ids limits the search to those documents (a department's); an empty list finds nothing."""
     ensure_tables()
     words = [w for w in re.findall(r"[A-Za-z0-9]+", query.lower()) if w not in _STOP and len(w) > 1]
-    if not words:
+    if not words or (source_ids is not None and not source_ids):
         return []
     tsq = " | ".join(words[:20])
+    only = " AND c.source_id::text = ANY(%s)" if source_ids is not None else ""
+    args = (tsq, workspace_id) + ((list(source_ids),) if source_ids is not None else ()) + (k,)
     with _store().cursor() as cur:
         cur.execute(
             """
@@ -157,10 +161,10 @@ def search(workspace_id: str, query: str, k: int = 6) -> List[Dict[str, Any]]:
               FROM public.knowledge_chunks c
               JOIN public.knowledge_sources s ON s.id = c.source_id,
                    to_tsquery('english', %s) q
-             WHERE c.workspace_id = %s AND c.tsv @@ q
+             WHERE c.workspace_id = %s AND c.tsv @@ q""" + only + """
              ORDER BY score DESC LIMIT %s
             """,
-            (tsq, workspace_id, k),
+            args,
         )
         return [_out(r) for r in cur.fetchall()]
 

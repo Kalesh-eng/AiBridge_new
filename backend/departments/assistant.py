@@ -1,0 +1,268 @@
+"""The department assistant: one flow for web and chat bots.
+
+  ask(workspace, user, question)
+    1. no department chosen yet        -> {"type": "need_department", "options": [...]}
+    2. read the question in the department's meaning and check its scope (one AI call)
+    3. outside the scope               -> {"type": "refused", "text": "Sorry, I'm not trained on that. The
+                                            Fixed Deposits team's assistant can help."}
+    4. documents question              -> answered from the department's documents only, with sources
+    5. data question                   -> Sarah -> Quinn -> Marcus -> Maya with the department's glossary,
+                                          its tables only and its row filters built into the SQL
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from typing import Any, Dict, List, Optional
+
+from . import profile as prof
+from . import store
+
+CHECK_SYSTEM = """You are the gatekeeper of the assistant for one department of a business.
+Decide whether the QUESTION belongs to THIS department, and read it with THIS department's meanings.
+Reply with JSON only:
+{"in_scope": true | false,
+ "kind": "data" | "knowledge",
+ "question": "<the question rewritten so every term carries this department's meaning from its GLOSSARY>",
+ "terms_used": ["<glossary terms you applied>"],
+ "belongs_to": "<exact name of the OTHER department that handles it, from OTHER DEPARTMENTS, or null>",
+ "reason": "<one short sentence>"}
+Rules:
+- in_scope is true only when the question is about this department's work, its data (DATA) or its documents.
+- A term that means different things in different departments ALWAYS takes THIS department's meaning.
+- If the question is mainly about something another department owns, in_scope is false and belongs_to names it.
+- "kind" is "data" when answering needs numbers from DATA, "knowledge" for policies, rules, processes or definitions.
+- Greetings or questions about the assistant itself are in_scope with kind "knowledge"."""
+
+WHOLE_SYSTEM = """You prepare a question for the assistant that sees the WHOLE business (every department).
+Reply with JSON only:
+{"kind": "data" | "knowledge",
+ "question": "<the question rewritten with the right meaning; if a term means different things in different
+              departments and the question doesn't say which, compare them side by side>",
+ "terms_used": ["..."]}"""
+
+KNOWLEDGE_SYSTEM = """You are the {dept} assistant. Answer ONLY from the documents below, in this department's
+terms ({glossary_hint}). Cite sources like [1]. If the documents don't answer it, say so in one sentence."""
+
+
+def _user_keys(user: Any) -> List[str]:
+    uid = str(getattr(user, "id", "") or (user.get("id") if isinstance(user, dict) else "") or "")
+    email = str(getattr(user, "email", "") or (user.get("email") if isinstance(user, dict) else "") or "")
+    return [k for k in (email.lower(), f"user:{uid}" if uid else "") if k]
+
+
+def user_key(user: Any, channel: Optional[str] = None, chat_id: Optional[str] = None) -> str:
+    if channel and chat_id:
+        return f"{channel}:{chat_id}"
+    keys = _user_keys(user)
+    return keys[0] if keys else "anonymous"
+
+
+def role_of(user: Any) -> str:
+    if isinstance(user, dict) and user.get("role"):
+        return str(user["role"])
+    try:
+        from privacy import role_of as _role
+        return _role(user)
+    except Exception:
+        return "analyst"
+
+
+def options_for(workspace_id: str, user: Any, role: str, extra_keys: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Departments this user may pick: their own if any are assigned, else every active one."""
+    depts = store.list_departments(workspace_id, include_drafts=False)
+    mine = set(store.departments_of(workspace_id, _user_keys(user) + list(extra_keys or [])))
+    shown = [d for d in depts if d["id"] in mine] if mine else depts
+    whole = role in store.whole_business_roles(workspace_id)
+    return {"departments": [{"id": d["id"], "name": d["name"], "description": d.get("description") or ""}
+                            for d in shown],
+            "whole_business": whole, "assigned": bool(mine)}
+
+
+def choose(workspace_id: str, key: str, user: Any, role: str, choice: str,
+           extra_keys: Optional[List[str]] = None) -> Dict[str, Any]:
+    """choice: a department id or name, a number from the list, or 'whole business'."""
+    opts = options_for(workspace_id, user, role, extra_keys)
+    c = (choice or "").strip()
+    if c.lower() in ("whole business", "whole", "all", "everything", "whole bank", "whole company"):
+        if not opts["whole_business"]:
+            raise PermissionError("Your role can't use the whole-business assistant. Pick your department.")
+        store.set_current(key, workspace_id, None, True)
+        return {"department": None, "whole_business": True}
+    listed = opts["departments"]
+    pick = None
+    if c.isdigit() and 1 <= int(c) <= len(listed) + (1 if opts["whole_business"] else 0):
+        n = int(c)
+        if n == len(listed) + 1:
+            return choose(workspace_id, key, user, role, "whole business", extra_keys)
+        pick = listed[n - 1]
+    else:
+        pick = next((d for d in listed if d["id"] == c or d["name"].lower() == c.lower()), None) or \
+            next((d for d in listed if c.lower() and c.lower() in d["name"].lower()), None)
+    if not pick:
+        raise KeyError(f"'{choice}' isn't one of your departments")
+    store.set_current(key, workspace_id, pick["id"], False)
+    return {"department": pick, "whole_business": False}
+
+
+def options_text(opts: Dict[str, Any]) -> str:
+    lines = [f"{i}. {d['name']}" for i, d in enumerate(opts["departments"], 1)]
+    if opts["whole_business"]:
+        lines.append(f"{len(opts['departments']) + 1}. Whole business")
+    return "Which department do you belong to? Reply with the number or the name:\n" + "\n".join(lines)
+
+
+async def _llm_json(system: str, prompt: str, purpose: str) -> Any:
+    from agent_engine import llm
+    try:
+        return llm.extract_json(await llm.complete(system, prompt, purpose=purpose, agent="Department assistant"))
+    except Exception as exc:
+        print(f"[Departments] {purpose} failed: {exc}")
+        return None
+
+
+def _scope_text(p: Dict[str, Any]) -> str:
+    return "\n".join(f"- {s['schema_name']}.{s['table_name']}" + (f" (only rows where {s['row_filter']})"
+                                                                  if s.get("row_filter") else "")
+                     for s in p["scope"]) or "(no data connected)"
+
+
+async def check(p: Dict[str, Any], others: List[Dict[str, Any]], question: str) -> Dict[str, Any]:
+    if p.get("departments") is not None:  # whole business
+        reply = await _llm_json(WHOLE_SYSTEM, f"GLOSSARIES BY DEPARTMENT:\n{prof.glossary_text(p) or '(none)'}"
+                                              f"\n\nQUESTION: {question}", "dept_check")
+        reply = reply if isinstance(reply, dict) else {}
+        return {"in_scope": True, "kind": reply.get("kind") or "data",
+                "question": reply.get("question") or question, "terms_used": reply.get("terms_used") or []}
+    prompt = (f"THIS DEPARTMENT: {' > '.join(p['path'])}\n{p['description']}\n\n"
+              f"GLOSSARY (this department's meanings):\n{prof.glossary_text(p) or '(none)'}\n\n"
+              f"DATA:\n{_scope_text(p)}\n\n"
+              f"OTHER DEPARTMENTS:\n" + ("\n".join("- " + prof.summary_line(o) for o in others) or "(none)") +
+              f"\n\nQUESTION: {question}")
+    reply = await _llm_json(CHECK_SYSTEM, prompt, "dept_check")
+    if not isinstance(reply, dict):  # can't check: answer within the department's limits anyway
+        return {"in_scope": True, "kind": "data", "question": question, "terms_used": [], "unchecked": True}
+    names = {o["name"].lower(): o["name"] for o in others}
+    belongs = reply.get("belongs_to")
+    reply["belongs_to"] = names.get(str(belongs).lower()) if belongs else None
+    reply["in_scope"] = bool(reply.get("in_scope"))
+    reply["question"] = reply.get("question") or question
+    return reply
+
+
+def refusal(p: Dict[str, Any], belongs_to: Optional[str]) -> str:
+    text = "Sorry, I'm not trained on that."
+    if belongs_to:
+        return f"{text} The {belongs_to} team's assistant can help with it."
+    return f"{text} I only answer questions about {p['name']}."
+
+
+async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str] = None,
+              role: Optional[str] = None, extra_keys: Optional[List[str]] = None,
+              timeout_s: float = float(os.getenv("DEPT_ANSWER_TIMEOUT", "240"))) -> Dict[str, Any]:
+    key = key or user_key(user)
+    role = role or role_of(user)
+    question = (question or "").strip()
+    state = await asyncio.to_thread(store.current, key, workspace_id)
+    if not state["department_id"] and not state["whole_business"]:
+        opts = await asyncio.to_thread(options_for, workspace_id, user, role, extra_keys)
+        return {"type": "need_department", "options": opts, "text": options_text(opts)}
+    if state["whole_business"]:
+        if role not in await asyncio.to_thread(store.whole_business_roles, workspace_id):
+            await asyncio.to_thread(store.set_current, key, workspace_id, None, False)
+            opts = await asyncio.to_thread(options_for, workspace_id, user, role, extra_keys)
+            return {"type": "need_department", "options": opts, "text": options_text(opts)}
+        p = await asyncio.to_thread(prof.whole_business, workspace_id)
+        others: List[Dict[str, Any]] = []
+    else:
+        p = await asyncio.to_thread(prof.profile, state["department_id"])
+        depts = await asyncio.to_thread(store.list_departments, workspace_id, False)
+        others = [await asyncio.to_thread(prof.profile, d["id"]) for d in depts if d["id"] != p["id"]]
+
+    verdict = await check(p, others, question)
+    base = {"department": p["name"], "question": question, "terms_used": verdict.get("terms_used") or []}
+    if not verdict.get("in_scope"):
+        return {**base, "type": "refused", "text": refusal(p, verdict.get("belongs_to")),
+                "belongs_to": verdict.get("belongs_to")}
+    rewritten = verdict.get("question") or question
+
+    if verdict.get("kind") == "knowledge" or not p["scope"]:
+        answer = await knowledge_answer(p, rewritten)
+        if answer or not p["scope"]:
+            return {**base, "type": "answer", **(answer or {"text": "I don't have documents or data that answer "
+                                                                     "this yet. Ask your admin to add them."})}
+
+    return {**base, **await data_answer(workspace_id, p, rewritten, question, key, role, timeout_s)}
+
+
+async def knowledge_answer(p: Dict[str, Any], question: str) -> Optional[Dict[str, Any]]:
+    try:
+        from knowledge import store as kb
+        passages = await asyncio.to_thread(kb.search, p["workspace_id"], question, 6, p["documents"])
+    except Exception:
+        passages = []
+    if not passages:
+        return None
+    excerpt = "\n\n".join(f"[{i}] {x['title']}:\n{x['text'][:1200]}" for i, x in enumerate(passages, 1))
+    hint = "; ".join(f"{t['term']} = {t['meaning']}" for t in p["terms"][:8]) or "no special terms"
+    reply = await _llm_json(KNOWLEDGE_SYSTEM.format(dept=p["name"], glossary_hint=hint) +
+                            '\nReply with JSON only: {"answer": "..."}',
+                            f"DOCUMENTS:\n{excerpt}\n\nQUESTION: {question}", "dept_knowledge")
+    text = reply.get("answer") if isinstance(reply, dict) else None
+    if not text:
+        return None
+    return {"text": str(text), "sources": [{"n": i, "title": x["title"], "uri": x.get("uri")}
+                                           for i, x in enumerate(passages, 1)]}
+
+
+async def data_answer(workspace_id: str, p: Dict[str, Any], question: str, original: str, key: str, role: str,
+                      timeout_s: float) -> Dict[str, Any]:
+    from agent_engine import runtime
+    from agent_engine.store import store as es
+
+    if not (runtime.running and "sarah" in runtime.agents):
+        return {"type": "error", "text": "The data team isn't running right now; try again shortly."}
+    connectors = prof.connectors_of(p)
+    if not connectors:
+        return {"type": "answer", "text": "No data is connected to this department yet."}
+    cid = connectors[0]
+    scope = prof.scope_for(p, cid)
+    context = f"Department: {' > '.join(p['path'])}. Use this department's meanings:\n{prof.glossary_text(p)}"
+    payload = {"question": question, "original_question": original, "connector_id": cid,
+               "schema": ",".join(sorted({s["schema_name"] for s in scope})),
+               "department": p["name"], "department_scope": scope, "business_context": context[:3000]}
+    task = await runtime.submit("sarah", "answer_question", payload, f"{p['name']}: {original[:200]}",
+                                created_by={"id": key, "email": key})
+    wf = task["workflow_id"]
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while loop.time() < deadline:
+        await asyncio.sleep(1.5)
+        steps = await asyncio.to_thread(es.list_tasks, wf, None, None, 100)
+        final = next((t["result"] for t in steps if t["status"] == "done" and (t.get("result") or {}).get("final")),
+                     None)
+        if final:
+            rows, cols = final.get("rows") or [], final.get("columns") or []
+            try:
+                from privacy import mask_rows
+                rows = mask_rows(cols, rows, audience="user", role=role)
+            except Exception:
+                rows = []
+            text = final.get("answer") or final.get("headline") or ""
+            if role != "admin":
+                try:
+                    from privacy import redact_line
+                    text = redact_line(text)
+                except Exception:
+                    pass
+            return {"type": "answer", "text": text,
+                    "columns": cols, "rows": rows, "row_count": final.get("row_count"), "sql": final.get("sql"),
+                    "workflow_id": wf}
+        open_ = [t for t in steps if t["status"] in ("queued", "running", "waiting_approval")]
+        failed = [t for t in steps if t["status"] == "failed"]
+        if failed and not open_:
+            return {"type": "error", "workflow_id": wf,
+                    "text": f"I couldn't answer that from {p['name']}'s data: {failed[0].get('error') or 'unknown'}"}
+    return {"type": "error", "workflow_id": wf,
+            "text": "That's taking longer than expected; the answer will appear in Mission Control."}

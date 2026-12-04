@@ -63,6 +63,7 @@ import privacy
 from privacy.api import router as privacy_router
 from knowledge.api import router as knowledge_router
 from dictionary.api import router as dictionary_router
+from departments.api import router as departments_router
 import dictionary
 app = FastAPI(title="AIBridge API", version="1.8.0")
 
@@ -76,6 +77,7 @@ app.include_router(agent_engine_router)
 app.include_router(privacy_router)
 app.include_router(knowledge_router)
 app.include_router(dictionary_router)
+app.include_router(departments_router)
 
 
 class _RedactTokens(logging.Filter):

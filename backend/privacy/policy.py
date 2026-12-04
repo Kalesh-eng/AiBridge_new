@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS public.privacy_roles (
 );
 """
 
-ROLES = ("admin", "analyst")
+ROLES = ("admin", "management", "analyst")  # management: whole-business assistant; sees data like analyst
 _ready = False
 _lock = threading.Lock()
 _cache: Dict[str, Any] = {"at": 0.0, "policies": []}

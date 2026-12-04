@@ -19,7 +19,7 @@ from ..config import settings
 from ..safety import check_select_sql, clean_sql, ensure_limit
 
 CTX = ("question", "connector_id", "pipeline_id", "schema", "language", "deliver",
-       "business_context", "persona", "original_question")
+       "business_context", "persona", "original_question", "department", "department_scope")
 
 
 def _preview(result: Dict[str, Any], n: int = 15) -> str:
@@ -70,6 +70,10 @@ Rules — follow all of them:
             schema_text = await data_access.schema_text(src)
         except data_access.DataSourceError as exc:
             raise AgentError(str(exc))
+        dept_scope = p.get("department_scope")
+        if dept_scope is not None:  # department assistant: only its tables, only its rows
+            from departments.enforce import filter_schema_text
+            schema_text = filter_schema_text(schema_text, dept_scope)
 
         errors: List[str] = []
         result, sql, reply, attempt = None, "", {}, 0
@@ -94,6 +98,13 @@ Rules — follow all of them:
                             handoffs=[Handoff("maya", "compose_answer", {**carry(p, *CTX), "cannot_answer": reason},
                                               "Explain why we can't answer")])
             sql = clean_sql(str(reply["sql"]))
+            if dept_scope is not None:
+                from departments.enforce import ScopeError, apply_scope
+                try:
+                    sql = apply_scope(sql, dept_scope)
+                except ScopeError as exc:
+                    errors.append(f"SQL:\n{sql}\nBLOCKED: {exc}. Use only the tables in SCHEMA.")
+                    continue
             ok, why = check_select_sql(sql)
             if not ok:
                 errors.append(f"SQL:\n{sql}\nBLOCKED by safety check: {why}")
@@ -261,7 +272,7 @@ Only say "revise" for problems that change the answer."""
 
 class Marcus(BaseAgent):
     id, name, team = "marcus", "Marcus", "data"
-    skills = "Turns validated results into insights and actions; proposes client specialist agents"
+    skills = "Turns validated results into insights and actions; proposes client specialist agents and departments"
     timeout_s = 180
 
     SYSTEM = """You are Marcus, a business strategist. Base every statement on the data given; never invent numbers.
@@ -274,6 +285,9 @@ Reply with JSON only:
         if ctx.task["kind"] == "propose_agents":
             from knowledge.agents import propose
             return await propose(ctx)
+        if ctx.task["kind"] == "propose_departments":
+            from departments.propose import propose as propose_departments
+            return await propose_departments(ctx)
         if ctx.task["kind"] == "instruction":
             return Done(summary="Getting the data from Sarah first",
                         handoffs=[Handoff("sarah", "answer_question", {**carry(p, *CTX), "question": p.get("instruction")},
@@ -302,6 +316,14 @@ Reply with JSON only:
 
     async def stage_reject_agents(self, ctx):
         from knowledge.agents import reject
+        return await reject(ctx)
+
+    async def stage_activate_departments(self, ctx):
+        from departments.propose import activate
+        return await activate(ctx)
+
+    async def stage_reject_departments(self, ctx):
+        from departments.propose import reject
         return await reject(ctx)
 
 

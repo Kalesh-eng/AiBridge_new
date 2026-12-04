@@ -2,6 +2,7 @@
  * Layout.jsx — with Approvals + Recovery Agent + Pipeline Logs + Quality + Scheduler + AI Costs
  */
 
+import DepartmentPicker from './DepartmentPicker'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from './AuthContext'
 
@@ -21,6 +22,7 @@ const NAV = [
   { path: '/mission-control', label: 'Mission Control',  color: '#185FA5', section: 'AI Team' },
   { path: '/office', label: '🏢 Virtual Office', icon: '🏢', color: '#4A90D9' },
   { path: '/governance', label: '🛡️ Data Governance', color: '#0F766E' },
+  { path: '/assistant', label: '💬 Ask AIBridge', color: '#7C3AED' },
   { path: '/exchange',       label: 'Exchange Agent',      color: '#15803D', section: 'Exchange' },
   { path: '/plug-and-play',  label: 'Plug & Play',         color: '#0B5D73', section: 'Migration'},
 
@@ -92,8 +94,9 @@ export default function Layout({ children }) {
         </div>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', background: '#fff' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', background: '#fff', position: 'relative' }}>
         {children}
+        <DepartmentPicker />
       </div>
     </div>
   )

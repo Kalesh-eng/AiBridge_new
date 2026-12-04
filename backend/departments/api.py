@@ -1,0 +1,224 @@
+"""Department assistants API (same login as the rest of AIBridge).
+
+Set-up (admin):
+  GET    /departments                      tree, members, whole-business roles
+  POST   /departments                      {name, description?, parent_id?}
+  PATCH  /departments/{id}                 {name?, description?, parent_id?, status?}
+  DELETE /departments/{id}
+  GET    /departments/{id}                 own glossary, scope, documents + effective profile
+  PUT    /departments/{id}/terms           {items: [{term, meaning, kind?}]}
+  PUT    /departments/{id}/scope           {items: [{connector_id, schema_name, table_name, row_filter?}]}
+  PUT    /departments/{id}/documents       {source_ids: [...]}
+  POST   /departments/members              {email, department_id, member: true|false}
+  PUT    /departments/settings             {whole_business_roles: ["admin", "management"]}
+  POST   /departments/propose              {connector_id}   Marcus drafts departments (approve in HIL)
+Use (everyone):
+  GET    /departments/me                   departments I can pick, my current one
+  POST   /departments/select               {choice: id | name | "whole business"}
+  POST   /departments/ask                  {question}
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from auth import get_current_user
+
+from . import assistant, profile as prof, store
+
+router = APIRouter(prefix="/departments", tags=["departments"])
+
+
+def _ws(user: Any) -> str:
+    from knowledge.store import workspace_of
+    return workspace_of(user)
+
+
+def _admin(user: Any) -> None:
+    if assistant.role_of(user) != "admin":
+        raise HTTPException(403, "Only an admin can set up departments.")
+
+
+def _own(dept_id: str, user: Any) -> Dict[str, Any]:
+    d = store.get_department(dept_id)
+    if not d or d["workspace_id"] != _ws(user):
+        raise HTTPException(404, "department not found")
+    return d
+
+
+class DeptIn(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    parent_id: Optional[str] = None
+    status: Optional[str] = None
+
+
+class ItemsIn(BaseModel):
+    items: List[Dict[str, Any]] = []
+
+
+class DocsIn(BaseModel):
+    source_ids: List[str] = []
+
+
+class MemberIn(BaseModel):
+    email: str
+    department_id: str
+    member: bool = True
+
+
+class SettingsIn(BaseModel):
+    whole_business_roles: List[str]
+
+
+class ProposeIn(BaseModel):
+    connector_id: str
+
+
+class SelectIn(BaseModel):
+    choice: str
+
+
+class AskIn(BaseModel):
+    question: str
+
+
+@router.get("")
+async def list_all(user=Depends(get_current_user)):
+    ws = await asyncio.to_thread(_ws, user)
+    return {"departments": await asyncio.to_thread(store.list_departments, ws),
+            "members": await asyncio.to_thread(store.members, ws),
+            "whole_business_roles": await asyncio.to_thread(store.whole_business_roles, ws),
+            "role": assistant.role_of(user)}
+
+
+@router.post("")
+async def create(body: DeptIn, user=Depends(get_current_user)):
+    _admin(user)
+    ws = await asyncio.to_thread(_ws, user)
+    try:
+        return await asyncio.to_thread(store.save_department, ws, body.name or "", body.description or "",
+                                       body.parent_id or None, body.status or "active")
+    except Exception as exc:
+        raise HTTPException(400, str(exc).split("\n")[0])
+
+
+@router.get("/me")
+async def me(user=Depends(get_current_user)):
+    ws = await asyncio.to_thread(_ws, user)
+    role = assistant.role_of(user)
+    opts = await asyncio.to_thread(assistant.options_for, ws, user, role)
+    cur = await asyncio.to_thread(store.current, assistant.user_key(user), ws)
+    name = None
+    if cur["department_id"]:
+        d = await asyncio.to_thread(store.get_department, cur["department_id"])
+        name = d["name"] if d else None
+    return {"options": opts, "current": {**cur, "name": "Whole business" if cur["whole_business"] else name},
+            "role": role, "has_departments": bool(opts["departments"])}
+
+
+@router.post("/select")
+async def select(body: SelectIn, user=Depends(get_current_user)):
+    ws = await asyncio.to_thread(_ws, user)
+    try:
+        return await asyncio.to_thread(assistant.choose, ws, assistant.user_key(user), user,
+                                       assistant.role_of(user), body.choice)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except KeyError as exc:
+        raise HTTPException(404, str(exc).strip("'\""))
+
+
+@router.post("/ask")
+async def ask(body: AskIn, user=Depends(get_current_user)):
+    if len(body.question.strip()) < 2:
+        raise HTTPException(400, "Ask a question.")
+    ws = await asyncio.to_thread(_ws, user)
+    return await assistant.ask(ws, user, body.question)
+
+
+@router.put("/settings")
+async def settings(body: SettingsIn, user=Depends(get_current_user)):
+    _admin(user)
+    ws = await asyncio.to_thread(_ws, user)
+    return {"whole_business_roles": await asyncio.to_thread(store.set_whole_business_roles, ws,
+                                                             body.whole_business_roles)}
+
+
+@router.post("/members")
+async def member(body: MemberIn, user=Depends(get_current_user)):
+    _admin(user)
+    await asyncio.to_thread(_own, body.department_id, user)
+    ws = await asyncio.to_thread(_ws, user)
+    await asyncio.to_thread(store.set_member, ws, body.email.strip(), body.department_id, body.member)
+    return {"members": await asyncio.to_thread(store.members, ws)}
+
+
+@router.post("/propose")
+async def propose(body: ProposeIn, user=Depends(get_current_user)):
+    _admin(user)
+    from agent_engine import runtime
+    if not runtime.running:
+        raise HTTPException(503, "The agent engine isn't running.")
+    ws = await asyncio.to_thread(_ws, user)
+    task = await runtime.submit("marcus", "propose_departments", {"workspace_id": ws, "connector_id": body.connector_id},
+                                "Draft department assistants",
+                                created_by={"id": str(getattr(user, "id", "")), "email": str(getattr(user, "email", ""))})
+    return {"workflow_id": task["workflow_id"],
+            "message": "Marcus is drafting departments. Approve them in Mission Control → HIL Queue."}
+
+
+@router.get("/{dept_id}")
+async def get_one(dept_id: str, user=Depends(get_current_user)):
+    d = await asyncio.to_thread(_own, dept_id, user)
+    return {**d, "terms": await asyncio.to_thread(store.terms, dept_id),
+            "scope": await asyncio.to_thread(store.scope, dept_id),
+            "documents": await asyncio.to_thread(store.documents, dept_id),
+            "effective": await asyncio.to_thread(prof.profile, dept_id)}
+
+
+@router.patch("/{dept_id}")
+async def update(dept_id: str, body: DeptIn, user=Depends(get_current_user)):
+    _admin(user)
+    d = await asyncio.to_thread(_own, dept_id, user)
+    parent = d.get("parent_id") if body.parent_id is None else (body.parent_id or None)
+    try:
+        return await asyncio.to_thread(store.save_department, d["workspace_id"], body.name or d["name"],
+                                       d.get("description") if body.description is None else body.description,
+                                       parent, body.status or d["status"], d.get("source") or "manual", dept_id)
+    except Exception as exc:
+        raise HTTPException(400, str(exc).split("\n")[0])
+
+
+@router.delete("/{dept_id}")
+async def delete(dept_id: str, user=Depends(get_current_user)):
+    _admin(user)
+    d = await asyncio.to_thread(_own, dept_id, user)
+    return {"deleted": await asyncio.to_thread(store.delete_department, dept_id, d["workspace_id"])}
+
+
+@router.put("/{dept_id}/terms")
+async def put_terms(dept_id: str, body: ItemsIn, user=Depends(get_current_user)):
+    _admin(user)
+    await asyncio.to_thread(_own, dept_id, user)
+    return {"terms": await asyncio.to_thread(store.set_terms, dept_id, body.items)}
+
+
+@router.put("/{dept_id}/scope")
+async def put_scope(dept_id: str, body: ItemsIn, user=Depends(get_current_user)):
+    _admin(user)
+    await asyncio.to_thread(_own, dept_id, user)
+    try:
+        return {"scope": await asyncio.to_thread(store.set_scope, dept_id, body.items)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.put("/{dept_id}/documents")
+async def put_documents(dept_id: str, body: DocsIn, user=Depends(get_current_user)):
+    _admin(user)
+    await asyncio.to_thread(_own, dept_id, user)
+    return {"documents": await asyncio.to_thread(store.set_documents, dept_id, body.source_ids)}

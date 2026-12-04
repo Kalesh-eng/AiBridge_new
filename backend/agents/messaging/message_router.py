@@ -73,6 +73,7 @@ class MessageRouter:
         # Per-user pipeline selection: {user_id: pipeline_id} (explicit choices only)
         self._user_pipelines: dict = {}
         self._warned_open = False
+        self._picking: set = set()  # chats that were just asked which department they belong to
 
         # Global fallback pipeline (from .env)
         self.default_pipeline_id = os.getenv("AIBRIDGE_DEFAULT_PIPELINE_ID", "")
@@ -180,6 +181,19 @@ class MessageRouter:
                 await agent.send_message(msg.user_id,
                     f"I don't know '{arg}'. Try a nearby big city or your country (e.g. /timezone Kolkata, "
                     "/timezone India) or an offset like /timezone +05:30")
+            return True
+
+        # /department [name or number]: pick or switch department (department assistants)
+        if low == "/department" or low.startswith("/department "):
+            ws = self._dept_workspace()
+            if not ws:
+                await agent.send_message(msg.user_id, "No departments are set up yet.")
+                return True
+            arg = text.split(" ", 1)[1].strip() if " " in text else ""
+            if arg:
+                await self._pick_department(agent, msg, ws, arg)
+            else:
+                await self._ask_department(agent, msg, ws, show_current=True)
             return True
 
         # /current
@@ -295,6 +309,16 @@ class MessageRouter:
             await self._reply(agent, msg.user_id, text, detected_lang)
             return
 
+        # Department assistants: when departments are set up, every data / knowledge question goes through
+        # the user's department (its meanings, its data only, "not trained on that" for other departments).
+        ws = self._dept_workspace()
+        if ws:
+            if msg.user_id in self._picking:
+                if await self._pick_department(agent, msg, ws, msg.text.strip(), quiet_fail=True):
+                    return
+            await self._department_answer(agent, msg, ws, english_query, detected_lang)
+            return
+
         # Data question: which data? An explicit /setpipeline choice, else the default connector,
         # else the default pipeline.
         chosen = self._chosen_pipeline(channel, msg.user_id)
@@ -357,6 +381,75 @@ class MessageRouter:
         if lang != "en":
             text = await self._translate_from_english(text, lang)
         await agent.send_message(user_id, text)
+
+    # ── Department assistants ────────────────────────────────────────────────
+
+    def _dept_workspace(self) -> str:
+        """MESSAGING_WORKSPACE_ID, else the only workspace with departments; '' when none are set up."""
+        explicit = os.getenv("MESSAGING_WORKSPACE_ID", "").strip()
+        try:
+            from departments import store as dstore
+            found = dstore.workspaces_with_departments()
+        except Exception:
+            return ""
+        if explicit:
+            return explicit if explicit in found else ""
+        return found[0] if len(found) == 1 else ""
+
+    def _dept_user(self, msg: IncomingMessage) -> dict:
+        key = f"{msg.channel}:{msg.user_id}"
+        return {"id": key, "email": key, "role": os.getenv("MESSAGING_ROLE", "analyst")}
+
+    async def _ask_department(self, agent, msg: IncomingMessage, ws: str, show_current: bool = False) -> None:
+        from departments import assistant as dassist, store as dstore
+        user = self._dept_user(msg)
+        opts = dassist.options_for(ws, user, user["role"], [user["id"]])
+        text = dassist.options_text(opts)
+        if show_current:
+            cur = dstore.current(user["id"], ws)
+            name = "Whole business" if cur["whole_business"] else (
+                (dstore.get_department(cur["department_id"]) or {}).get("name") if cur["department_id"] else None)
+            if name:
+                text = f"You're with *{name}*.\n\n" + text
+        self._picking.add(msg.user_id)
+        await agent.send_message(msg.user_id, text)
+
+    async def _pick_department(self, agent, msg: IncomingMessage, ws: str, choice: str,
+                               quiet_fail: bool = False) -> bool:
+        from departments import assistant as dassist
+        user = self._dept_user(msg)
+        try:
+            res = dassist.choose(ws, user["id"], user, user["role"], choice, [user["id"]])
+        except (KeyError, PermissionError) as exc:
+            if quiet_fail:
+                return False
+            await agent.send_message(msg.user_id, str(exc).strip("'\""))
+            return True
+        self._picking.discard(msg.user_id)
+        name = "the whole business" if res["whole_business"] else res["department"]["name"]
+        await agent.send_message(msg.user_id, f"✅ You're with *{name}*. Ask me anything about it. "
+                                              "Switch any time with /department")
+        return True
+
+    async def _department_answer(self, agent, msg: IncomingMessage, ws: str, question: str, lang: str) -> None:
+        from departments import assistant as dassist
+        user = self._dept_user(msg)
+        await agent.send_message(msg.user_id, "🔎 …")
+        res = await dassist.ask(ws, user, question, key=user["id"], role=user["role"], extra_keys=[user["id"]])
+        if res["type"] == "need_department":
+            self._picking.add(msg.user_id)
+            await self._reply(agent, msg.user_id, res["text"], lang)
+            return
+        if res["type"] == "error":
+            await agent.send_error(msg.user_id, res["text"])
+            return
+        text = res.get("text") or "No answer found."
+        if res.get("sources"):
+            text += "\n\n" + "\n".join(f"[{s['n']}] {s['title']}" for s in res["sources"][:5])
+        await self._reply(agent, msg.user_id, text, lang)
+        rows = assistant.rows_as_dicts({"columns": res.get("columns"), "rows": res.get("rows")})
+        if len(rows) > 1:
+            await agent.send_report(msg.user_id, f"{question} ({res.get('row_count', len(rows))} rows)", rows)
 
     async def _send_final(self, agent, user_id: str, question: str, final: dict, lang: str) -> None:
         """Send the Data Team's answer: the written answer, then the rows if there are several."""
