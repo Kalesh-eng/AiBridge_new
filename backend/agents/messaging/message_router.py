@@ -26,13 +26,15 @@ returns report back to the same channel.
 
 Flow:
   Incoming message (any language, text or voice)
-    → detect language
+    → check the sender is allowed (MESSAGING_ALLOWED_USERS)
+    → check for commands (/setpipeline, /pipelines, /current, /help)
     → translate to English
-    → check for commands (/setpipeline, /pipelines, /help)
-    → NL→SQL via /nl/to-sql  → get SQL
-    → run SQL via /sql/run   → get rows
-    → format report
-    → translate response back to user's language
+    → what kind of message (assistant.classify):
+        greeting / thanks / help  → direct reply
+        platform                  → AIBridge run history (jobs, failures, approvals, agents)
+        data                      → agent engine: Sarah → Quinn → Maya (checked SQL, masking, dictionary)
+                                    falls back to /nl/to-sql + /sql/run if the engine isn't running
+    → translate the reply back to the user's language
     → send via same channel
 
 Commands:
@@ -45,6 +47,7 @@ Commands:
 import os
 import httpx
 from typing import Optional
+from . import assistant
 from .base_agent import IncomingMessage
 from .telegram_agent import TelegramAgent
 from .whatsapp_agent import WhatsAppAgent
@@ -67,8 +70,9 @@ class MessageRouter:
         self._service_email = os.getenv("AIBRIDGE_SERVICE_EMAIL", "")
         self._service_password = os.getenv("AIBRIDGE_SERVICE_PASSWORD", "")
 
-        # Per-user pipeline selection: {user_id: pipeline_id}
+        # Per-user pipeline selection: {user_id: pipeline_id} (explicit choices only)
         self._user_pipelines: dict = {}
+        self._warned_open = False
 
         # Global fallback pipeline (from .env)
         self.default_pipeline_id = os.getenv("AIBRIDGE_DEFAULT_PIPELINE_ID", "")
@@ -129,16 +133,8 @@ class MessageRouter:
         text = msg.text.strip()
 
         # /help
-        if text.lower() in ("/help", "help"):
-            await agent.send_message(msg.user_id,
-                "🤖 *AIBridge Bot Commands*\n\n"
-                "/pipelines — List available pipelines\n"
-                "/setpipeline <name or id> — Set active pipeline\n"
-                "/current — Show active pipeline\n"
-                "/help — Show this message\n\n"
-                "Or just ask a question like:\n"
-                "_show me total claims by policy type_"
-            )
+        if text.lower() in ("/help", "help", "/start"):
+            await agent.send_message(msg.user_id, assistant.HELP_TEXT)
             return True
 
         # /pipelines
@@ -240,13 +236,50 @@ class MessageRouter:
 
         print(f"[Router] [{channel}] {msg.user_name}: {msg.text}")
 
+        if not assistant.allowed(msg.user_id):
+            print(f"[Router] [{channel}] chat {msg.user_id} is not in MESSAGING_ALLOWED_USERS; ignored")
+            await agent.send_message(msg.user_id, "Sorry, this assistant is private. Ask the AIBridge admin for access "
+                                                  f"(your id: {msg.user_id}).")
+            return
+        if not os.getenv("MESSAGING_ALLOWED_USERS") and not self._warned_open:
+            self._warned_open = True
+            print("[Router] ⚠ MESSAGING_ALLOWED_USERS is empty: anyone who finds the bot can ask about your data. "
+                  f"Set it to your chat id(s), e.g. MESSAGING_ALLOWED_USERS={msg.user_id}")
+
         # Check for commands first
         if await self._handle_command(agent, msg):
             return
 
+        english_query, detected_lang = await self._translate_to_english(msg.text)
+        kind = assistant.classify(english_query)
+        print(f"[Router] [{channel}] message kind: {kind}")
+
+        if kind in ("greeting", "thanks", "help"):
+            await self._reply(agent, msg.user_id, assistant.small_talk(kind, msg.user_name), detected_lang)
+            return
+
+        if kind == "platform":
+            await self._reply(agent, msg.user_id, await assistant.platform_status(english_query), detected_lang)
+            return
+
+        # Data question: which data? An explicit /setpipeline choice, else the default connector,
+        # else the default pipeline.
+        chosen = self._user_pipelines.get(msg.user_id, "")
+        connector_id = "" if chosen else self.default_connector_id
+        pipeline_id = chosen or ("" if connector_id else self.default_pipeline_id)
+
+        if assistant.engine_ready() and (connector_id or pipeline_id):
+            await agent.send_message(msg.user_id, "🔎 …")
+            final = await assistant.ask_data_team(
+                english_query, connector_id=connector_id, pipeline_id=pipeline_id,
+                who={"id": f"{channel}:{msg.user_id}", "email": self._service_email or channel},
+                title=f"{channel} · {msg.user_name}: {english_query}")
+            if final is not None:
+                await self._send_final(agent, msg.user_id, english_query, final, detected_lang)
+                return
+
         # Check if no pipeline selected
-        pipeline_id = self._get_user_pipeline(msg.user_id)
-        if not pipeline_id and not self.default_connector_id:
+        if not pipeline_id and not connector_id:
             pipelines = await self._fetch_pipelines()
             if pipelines:
                 names = "\n".join([f"• `/setpipeline {p['name']}`" for p in pipelines])
@@ -257,10 +290,7 @@ class MessageRouter:
                 await agent.send_error(msg.user_id, "No pipelines available. Please set up a pipeline in AIBridge first.")
             return
 
-        # Detect language and translate to English if needed
-        english_query, detected_lang = await self._translate_to_english(msg.text)
-
-        # Process query via AIBridge NL→SQL pipeline
+        # Fallback when the agent engine isn't running: the direct NL→SQL path
         result = await self._query_aibridge(english_query, msg.user_id, pipeline_id)
 
         if result.get("error"):
@@ -290,6 +320,33 @@ class MessageRouter:
                 no_data_msg = await self._translate_from_english(no_data_msg, detected_lang)
             await agent.send_message(msg.user_id, no_data_msg)
 
+    async def _reply(self, agent, user_id: str, text: str, lang: str) -> None:
+        if lang != "en":
+            text = await self._translate_from_english(text, lang)
+        await agent.send_message(user_id, text)
+
+    async def _send_final(self, agent, user_id: str, question: str, final: dict, lang: str) -> None:
+        """Send the Data Team's answer: the written answer, then the rows if there are several."""
+        if final.get("error"):
+            err = final["error"]
+            if lang != "en":
+                err = await self._translate_from_english(err, lang)
+            await agent.send_error(user_id, err)
+            return
+        answer = final.get("answer") or final.get("headline") or ""
+        if not answer and final.get("cannot_answer"):
+            answer = f"I couldn't answer this from the connected data: {final['cannot_answer']}"
+        if answer:
+            await self._reply(agent, user_id, answer, lang)
+        rows = assistant.rows_as_dicts(final)
+        if len(rows) > 1:
+            title = f"{question} ({final.get('row_count', len(rows))} rows)"
+            if lang != "en":
+                title = await self._translate_from_english(title, lang)
+            await agent.send_report(user_id, title, rows)
+        elif not answer:
+            await self._reply(agent, user_id, "No data found for your question.", lang)
+
     # ── AIBridge query (NL → SQL → rows) ─────────────────────────────────────
 
     async def _query_aibridge(self, query: str, user_id: str, pipeline_id: str = "") -> dict:
@@ -303,8 +360,9 @@ class MessageRouter:
                 nl_payload = {
                     "question":     query,
                     "connector_id": self.default_connector_id,
-                    ##"pipeline_id":  pipeline_id or self.default_pipeline_id,
                 }
+                if pipeline_id and pipeline_id in self._user_pipelines.values():
+                    nl_payload["pipeline_id"] = pipeline_id  # an explicit /setpipeline choice
                 nl_resp = await client.post(
                     f"{self.aibridge_api}/nl/to-sql",
                     headers=headers,

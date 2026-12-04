@@ -5,7 +5,7 @@ Handles sending/receiving messages via Telegram Bot API.
 Setup:
 1. Create bot via @BotFather on Telegram -> /newbot
 2. Add TELEGRAM_BOT_TOKEN to .env
-3. Set webhook: POST https://api.telegram.org/bot<TOKEN>/setWebhook?url=<your_domain>/telegram/webhook
+3. Set webhook: POST https://api.telegram.org/bot<TOKEN>/setWebhook?url=<your_domain>/messaging/telegram/webhook
 """
 import os
 import httpx
@@ -25,17 +25,19 @@ class TelegramAgent(BaseMessagingAgent):
         self.base_url = f"{TELEGRAM_API}{self.token}"
 
     async def send_message(self, user_id: str, text: str) -> bool:
-        """Send plain text message. Supports Markdown formatting."""
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                f"{self.base_url}/sendMessage",
-                json={
-                    "chat_id": user_id,
-                    "text": text,
-                    "parse_mode": "Markdown"
-                }
-            )
-        return resp.status_code == 200
+        """Send a message with Markdown; if Telegram rejects the formatting (e.g. an unmatched _ in a
+        table name), send it again as plain text so the reply is never lost."""
+        text = text.replace("**", "*")  # agents write **bold**; Telegram's Markdown uses *bold*
+        async with httpx.AsyncClient(timeout=20) as client:
+            for chunk in [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]:
+                resp = await client.post(f"{self.base_url}/sendMessage",
+                                         json={"chat_id": user_id, "text": chunk, "parse_mode": "Markdown"})
+                if resp.status_code == 400:
+                    resp = await client.post(f"{self.base_url}/sendMessage", json={"chat_id": user_id, "text": chunk})
+                if resp.status_code != 200:
+                    print(f"[Telegram] send failed {resp.status_code}: {resp.text[:200]}")
+                    return False
+        return True
 
     async def send_report(self, user_id: str, title: str, data: list[dict]) -> bool:
         """Send formatted report. Uses Markdown table if small, text list if large."""
