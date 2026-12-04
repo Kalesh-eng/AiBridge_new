@@ -74,8 +74,22 @@ def test_platform_questions_read_run_history(bot):
     text = say(bot, "How many jobs ran today")[0][1]
     assert "2 pipeline run(s) today" in text and "1 succeeded" in text and "1 failed" in text
     assert "7,148 rows" in text
+    assert "Times in Asia/Kolkata. Send /timezone" in text  # server default, with a hint
     failed = say(bot, "did any pipeline fail today")[0][1]
     assert "relation" in failed and "a@b.com" not in failed  # error line shown, personal data redacted
+
+
+def test_each_user_sets_their_own_timezone(bot, env):
+    assert "Europe/London" in say(bot, "/timezone London", chat="7")[0][1]
+    assert "/timezone Europe/London" in say(bot, "/timezone Londn", chat="8")[0][1]  # suggestion
+    assert "+05:30" in say(bot, "/timezone +5:30", chat="8")[0][1]
+    text = say(bot, "how many jobs ran today", chat="7")[0][1]
+    assert "Times in Europe/London" in text and "/timezone <" not in text
+    assert "Your time zone: *Europe/London*" in say(bot, "/timezone", chat="7")[0][1]
+    assert db(env, "SELECT timezone FROM messaging_users WHERE user_id='7'") == [("Europe/London",)]
+    from agents.messaging import prefs
+    prefs._cache.clear()  # a restart: the choice comes back from the database
+    assert prefs.effective("telegram", "7")[1] == "Europe/London"
 
 
 def test_data_question_goes_through_the_data_team(bot):

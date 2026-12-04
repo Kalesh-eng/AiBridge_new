@@ -47,7 +47,7 @@ Commands:
 import os
 import httpx
 from typing import Optional
-from . import assistant
+from . import assistant, prefs
 from .base_agent import IncomingMessage
 from .telegram_agent import TelegramAgent
 from .whatsapp_agent import WhatsAppAgent
@@ -105,9 +105,13 @@ class MessageRouter:
 
     # ── Pipeline helpers ──────────────────────────────────────────────────────
 
-    def _get_user_pipeline(self, user_id: str) -> str:
-        """Get active pipeline for this user, falling back to global default."""
-        return self._user_pipelines.get(user_id, self.default_pipeline_id)
+    def _chosen_pipeline(self, channel: str, user_id: str) -> str:
+        """The pipeline this user picked with /setpipeline (kept across restarts), or ''."""
+        if user_id not in self._user_pipelines:
+            saved = prefs.get(channel, user_id).get("pipeline_id")
+            if saved:
+                self._user_pipelines[user_id] = saved
+        return self._user_pipelines.get(user_id, "")
 
     async def _fetch_pipelines(self) -> list:
         """Fetch all pipelines from AIBridge API."""
@@ -143,7 +147,7 @@ class MessageRouter:
             if not pipelines:
                 await agent.send_message(msg.user_id, "❌ No pipelines found.")
                 return True
-            current = self._get_user_pipeline(msg.user_id)
+            current = self._chosen_pipeline(msg.channel, msg.user_id) or self.default_pipeline_id
             lines = ["📊 *Available Pipelines:*\n"]
             for p in pipelines:
                 marker = "✅ " if p["id"] == current else "   "
@@ -152,9 +156,35 @@ class MessageRouter:
             await agent.send_message(msg.user_id, "\n".join(lines))
             return True
 
+        # /timezone [city | country | Area/City | +05:30]
+        low = text.lower()
+        if low == "/timezone" or low.startswith("/timezone ") or low.startswith("my timezone is "):
+            arg = text.split(" ", 1)[1].strip() if " " in text else ""
+            if low.startswith("my timezone is "):
+                arg = text[len("my timezone is "):].strip()
+            if not arg:
+                _tz, label, chosen = prefs.effective(msg.channel, msg.user_id)
+                await agent.send_message(msg.user_id,
+                    f"🕒 Your time zone: *{label}*" + ("" if chosen else " (default)") +
+                    "\nChange it with /timezone <city or country>, e.g. /timezone Kolkata, /timezone London, "
+                    "/timezone +05:30")
+                return True
+            tz_name, suggestions = prefs.resolve(arg)
+            if tz_name:
+                prefs.set_pref(msg.channel, msg.user_id, msg.user_name, timezone=tz_name)
+                now = __import__("datetime").datetime.now(prefs.tzinfo_for(tz_name)).strftime("%d %b %H:%M")
+                await agent.send_message(msg.user_id, f"✅ Time zone set to *{tz_name}* (your time now: {now})")
+            elif suggestions:
+                await agent.send_message(msg.user_id, f"Which one? " + ", ".join(f"/timezone {z}" for z in suggestions))
+            else:
+                await agent.send_message(msg.user_id,
+                    f"I don't know '{arg}'. Try a nearby big city or your country (e.g. /timezone Kolkata, "
+                    "/timezone India) or an offset like /timezone +05:30")
+            return True
+
         # /current
         if text.lower() in ("/current", "current pipeline", "which pipeline"):
-            pid = self._get_user_pipeline(msg.user_id)
+            pid = self._chosen_pipeline(msg.channel, msg.user_id) or self.default_pipeline_id
             if not pid:
                 await agent.send_message(msg.user_id,
                     "No pipeline selected. Use /pipelines to see available ones, "
@@ -199,6 +229,7 @@ class MessageRouter:
 
             if matched:
                 self._user_pipelines[msg.user_id] = matched["id"]
+                prefs.set_pref(msg.channel, msg.user_id, msg.user_name, pipeline_id=matched["id"])
                 await agent.send_message(msg.user_id,
                     f"✅ Pipeline set to *{matched['name']}*\n"
                     f"Now ask your question!"
@@ -259,12 +290,14 @@ class MessageRouter:
             return
 
         if kind == "platform":
-            await self._reply(agent, msg.user_id, await assistant.platform_status(english_query), detected_lang)
+            tz, tz_label, chosen = prefs.effective(channel, msg.user_id)
+            text = await assistant.platform_status(english_query, tz, tz_label, chosen)
+            await self._reply(agent, msg.user_id, text, detected_lang)
             return
 
         # Data question: which data? An explicit /setpipeline choice, else the default connector,
         # else the default pipeline.
-        chosen = self._user_pipelines.get(msg.user_id, "")
+        chosen = self._chosen_pipeline(channel, msg.user_id)
         connector_id = "" if chosen else self.default_connector_id
         pipeline_id = chosen or ("" if connector_id else self.default_pipeline_id)
 

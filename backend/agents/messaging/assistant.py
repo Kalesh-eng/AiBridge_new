@@ -41,6 +41,7 @@ HELP_TEXT = (
     "/pipelines — list pipelines\n"
     "/setpipeline <name> — answer from that pipeline's warehouse\n"
     "/current — show the active pipeline\n"
+    "/timezone <city or country> — your time zone for run times (e.g. /timezone Kolkata)\n"
     "/status — today's runs, failures and approvals\n"
     "/help — this message"
 )
@@ -73,20 +74,8 @@ def small_talk(kind: str, name: str = "") -> str:
 
 
 # ------------------------------------------------------------ platform
-def _tz():
-    name = os.getenv("AIBRIDGE_TIMEZONE", "").strip()
-    if name:
-        try:
-            from zoneinfo import ZoneInfo
-            return ZoneInfo(name)
-        except Exception:
-            pass
-    return dt.datetime.now().astimezone().tzinfo
-
-
-def _window(text: str) -> Tuple[str, dt.datetime, dt.datetime]:
-    """Local-day window from the question, returned as naive UTC (how pipeline_runs stores times)."""
-    tz = _tz()
+def _window(text: str, tz: dt.tzinfo) -> Tuple[str, dt.datetime, dt.datetime]:
+    """The user's local-day window from the question, as naive UTC (how pipeline_runs stores times)."""
     now = dt.datetime.now(tz)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     low = text.lower()
@@ -102,10 +91,10 @@ def _window(text: str) -> Tuple[str, dt.datetime, dt.datetime]:
     return label, start.astimezone(utc).replace(tzinfo=None), end.astimezone(utc).replace(tzinfo=None)
 
 
-def _local(ts: Optional[dt.datetime]) -> str:
+def _local(ts: Optional[dt.datetime], tz: dt.tzinfo) -> str:
     if not ts:
         return "?"
-    return ts.replace(tzinfo=dt.timezone.utc).astimezone(_tz()).strftime("%d %b %H:%M")
+    return ts.replace(tzinfo=dt.timezone.utc).astimezone(tz).strftime("%d %b %H:%M")
 
 
 def _redact(text: str) -> str:
@@ -123,10 +112,12 @@ def _last_error(log: Optional[str]) -> str:
     return ""
 
 
-def platform_status_sync(text: str) -> str:
+def platform_status_sync(text: str, tz: Optional[dt.tzinfo] = None, tz_label: str = "UTC",
+                         tz_chosen: bool = True) -> str:
     from agent_engine.store import store
 
-    label, start, end = _window(text)
+    tz = tz or dt.timezone.utc
+    label, start, end = _window(text, tz)
     low = text.lower()
     lines: List[str] = []
     with store.app_cursor() as cur:
@@ -146,7 +137,7 @@ def platform_status_sync(text: str) -> str:
         show = failed[:5] if (failed and re.search(r"fail|error", low)) else runs[:5]
         for r in show:
             mark = "✅" if r in ok else ("❌" if r in failed else "•")
-            line = f"{mark} {r['pipeline']} — {_local(r['started_at'])}"
+            line = f"{mark} {r['pipeline']} — {_local(r['started_at'], tz)}"
             if r in ok and r["rows_loaded"]:
                 line += f" — {int(r['rows_loaded']):,} rows"
             err = _last_error(r["log"]) if r in failed else ""
@@ -180,12 +171,15 @@ def platform_status_sync(text: str) -> str:
                          + "".join(f"\n• {a['name']}: {a['current_task'] or a['status']}" for a in busy[:6]))
         except Exception:
             pass
+    lines.append(f"\n🕒 Times in {tz_label}"
+                 + ("" if tz_chosen else ". Send /timezone <your city or country> to use your own time."))
     return "\n".join(lines)
 
 
-async def platform_status(text: str) -> str:
+async def platform_status(text: str, tz: Optional[dt.tzinfo] = None, tz_label: str = "UTC",
+                          tz_chosen: bool = True) -> str:
     try:
-        return await asyncio.to_thread(platform_status_sync, text)
+        return await asyncio.to_thread(platform_status_sync, text, tz, tz_label, tz_chosen)
     except Exception as exc:
         print(f"[Assistant] platform status failed: {exc}")
         return "I couldn't read AIBridge's run history just now. Check the backend log."
