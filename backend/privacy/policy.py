@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS public.privacy_roles (
 );
 """
 
-ROLES = ("admin", "management", "analyst")  # management: whole-business assistant; sees data like analyst
+ROLES = ("admin", "management", "compliance", "analyst")  # management: whole-business assistant; compliance: may reveal encrypted values; both see data like analyst
 _ready = False
 _lock = threading.Lock()
 _cache: Dict[str, Any] = {"at": 0.0, "policies": []}
@@ -142,6 +142,8 @@ def list_policies(connector_id: Optional[str] = None, status: Optional[str] = No
 
 def update_policy(policy_id: str, by: str, **fields: Any) -> Optional[Dict[str, Any]]:
     allowed = {"level", "method", "status", "mask_at_load", "category"}
+    if fields.get("method") == "encrypt":
+        fields["mask_at_load"] = True  # encryption happens while loading; the warehouse never holds the raw value
     sets, args = [], []
     for key, value in fields.items():
         if key in allowed and value is not None:

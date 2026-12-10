@@ -14,7 +14,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from auth import get_current_user
@@ -65,8 +66,11 @@ class RoleIn(BaseModel):
 
 @router.get("/me")
 async def me(user=Depends(get_current_user)):
-    return {"role": await asyncio.to_thread(policy.role_of, user), "enabled": enforce.ENABLED,
-            "methods": list(mask.METHODS), "categories": detect.CATEGORIES}
+    from . import crypto, reveal as rv
+    role = await asyncio.to_thread(policy.role_of, user)
+    return {"role": role, "enabled": enforce.ENABLED,
+            "methods": list(mask.METHODS), "categories": detect.CATEGORIES,
+            "can_reveal": role in rv.roles(), "encryption_available": crypto.available()}
 
 
 @router.post("/scan")
@@ -171,3 +175,90 @@ async def set_role(body: RoleIn, user=Depends(get_current_user)):
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return {"email": body.email, "role": body.role}
+
+
+# ----------------------------------------------------------- encryption & reveal
+class RevealIn(BaseModel):
+    value: str
+    reason: str
+    password: str
+
+
+class ShredIn(BaseModel):
+    confirm: str
+    password: str
+    workspace: Optional[str] = None
+
+
+def _workspaces(user: Any) -> List[str]:
+    """Workspaces whose encrypted values this user may reveal: their own first, then every workspace that has
+    keys in this installation. Reveal roles (privacy_roles) are installation-wide today, matching one company
+    per AIBridge install; per-workspace roles come with multi-tenancy."""
+    from . import crypto
+    try:
+        from knowledge.store import workspace_of
+        own = workspace_of(user)
+    except Exception:
+        own = None
+    out = [w for w in (own,) if w]
+    for w in crypto.workspaces() + ["default"]:
+        if w not in out:
+            out.append(w)
+    return out
+
+
+def _reveal_role(user: Any) -> str:
+    from . import reveal as rv
+    role = policy.role_of(user)
+    if role not in rv.roles():
+        raise HTTPException(403, "Only " + " / ".join(rv.roles()) + " can see this.")
+    return role
+
+
+@router.get("/encryption")
+async def encryption(user=Depends(get_current_user)):
+    from . import crypto, reveal as rv
+    _reveal_role(user)
+    ws = await asyncio.to_thread(_workspaces, user)
+    return {"workspaces": {w: await asyncio.to_thread(crypto.status, w) for w in ws},
+            "reveal_roles": rv.roles(), "log_chain": await asyncio.to_thread(rv.verify_chain)}
+
+
+@router.post("/reveal")
+async def reveal_value(body: RevealIn, request: Request, user=Depends(get_current_user)):
+    from . import reveal as rv
+    role = policy.role_of(user)
+    client = request.client.host if request.client else None
+    try:
+        out = await asyncio.to_thread(rv.reveal, user, role, await asyncio.to_thread(_workspaces, user), body.value, body.reason,
+                                      body.password, client)
+    except rv.RevealDenied as exc:
+        raise HTTPException(exc.status, str(exc))
+    return JSONResponse(out, headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"})
+
+
+@router.get("/reveal-log")
+async def reveal_log(limit: int = 100, user=Depends(get_current_user)):
+    from . import reveal as rv
+    _reveal_role(user)
+    return {"entries": await asyncio.to_thread(rv.recent, min(limit, 500)),
+            "chain": await asyncio.to_thread(rv.verify_chain)}
+
+
+@router.post("/keys/shred")
+async def shred_keys(body: ShredIn, user=Depends(get_current_user)):
+    """Crypto-shredding: every value encrypted for this workspace becomes permanently unreadable."""
+    from auth import verify_password
+    from . import crypto, reveal as rv
+    _admin(user)
+    ws = body.workspace or (await asyncio.to_thread(_workspaces, user))[0]
+    if body.confirm.strip() != f"SHRED {ws}":
+        raise HTTPException(400, f'Type exactly: SHRED {ws}')
+    hashed = getattr(user, "password", None)
+    if not hashed or not verify_password(body.password, hashed):
+        raise HTTPException(401, "Password doesn't match.")
+    n = await asyncio.to_thread(crypto.shred, ws, _who(user))
+    await asyncio.to_thread(rv.log, {"workspace_id": ws, "user_id": str(getattr(user, "id", "")),
+                                     "email": str(getattr(user, "email", "")), "role": "admin",
+                                     "reason": "crypto-shred", "outcome": "keys_shredded"})
+    return {"shredded_keys": n}

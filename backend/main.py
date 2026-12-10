@@ -267,6 +267,7 @@ def _cfg(c: Connector) -> dict:
         "database_name":  c.database_name,
         "username":       c.username,
         "password":       c.password,
+        "connector_id":   c.id,   # lets extraction apply the connector's privacy policies
     }
 
 

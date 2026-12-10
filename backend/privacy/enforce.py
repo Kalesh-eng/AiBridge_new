@@ -146,6 +146,9 @@ def mask_staging(target_config: Dict[str, Any], staging_schema: str, connector_i
                            "Turn off 'mask at load' for its columns on the Privacy page, or use a PostgreSQL target")
     import psycopg2
 
+    from . import crypto
+    from .protect import was_protected, workspace_key
+
     changed = 0
     conn = psycopg2.connect(host=target_config.get("host") or "localhost", port=target_config.get("port") or 5432,
                             dbname=target_config.get("database") or target_config.get("database_name"),
@@ -155,6 +158,8 @@ def mask_staging(target_config: Dict[str, Any], staging_schema: str, connector_i
         with conn.cursor() as cur:
             for p in rules:
                 table, col = f"stg_{p['table_name']}", p["column_name"]
+                if was_protected(staging_schema, table, col):
+                    continue  # encrypted/masked in memory during extraction
                 cur.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=%s AND table_name=%s "
                             "AND column_name=%s", (staging_schema, table, col))
                 if not cur.fetchone():
@@ -162,7 +167,8 @@ def mask_staging(target_config: Dict[str, Any], staging_schema: str, connector_i
                 cur.execute(f'SELECT DISTINCT "{col}" FROM "{staging_schema}"."{table}" WHERE "{col}" IS NOT NULL')
                 values = [r[0] for r in cur.fetchall()]
                 for v in values:
-                    masked = mask.apply(v, p["method"], p["category"])
+                    masked = crypto.encrypt(workspace_key(p), p["category"], v) if p["method"] == "encrypt" \
+                        else mask.apply(v, p["method"], p["category"])
                     if masked == v:
                         continue
                     cur.execute(f'UPDATE "{staging_schema}"."{table}" SET "{col}" = %s WHERE "{col}" = %s',

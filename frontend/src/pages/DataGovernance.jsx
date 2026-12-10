@@ -25,6 +25,16 @@ const STATUS = {
   off: { fg: '#6B7280', text: 'Off' },
 }
 const err = (e) => e?.response?.data?.detail || e?.message || 'Something went wrong'
+const METHOD_TEXT = {
+  encrypt: 'encrypt — warehouse holds only ciphertext',
+  partial: 'partial mask', redact: 'redact', tokenize: 'tokenize', generalize: 'generalize', none: 'none',
+}
+const OUTCOME = {
+  revealed: { fg: '#15803D', text: 'Revealed' }, bad_password: { fg: '#B91C1C', text: 'Wrong password' },
+  denied_role: { fg: '#B91C1C', text: 'Role not allowed' }, locked: { fg: '#B91C1C', text: 'Locked' },
+  rate_limited: { fg: '#B45309', text: 'Hourly limit' }, failed: { fg: '#B45309', text: 'Could not decrypt' },
+  keys_shredded: { fg: '#7C2D12', text: 'Keys shredded' },
+}
 
 function Badge({ children, bg, fg }) {
   return <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10, background: bg, color: fg }}>{children}</span>
@@ -111,15 +121,15 @@ function PrivacyTab({ connectors, connectorId, setConnectorId }) {
           </select>
           <button style={btn()} disabled={!connectorId} onClick={scan}>🔍 Scan for sensitive data</button>
           <span style={{ marginLeft: 'auto', fontSize: 11, color: '#6B7280' }}>
-            You are <b>{admin ? 'Admin' : 'Analyst'}</b> — {admin
+            You are <b>{{ admin: 'Admin', compliance: 'Compliance', management: 'Management' }[me.role] || 'Analyst'}</b> — {admin
               ? 'you see confidential values; restricted values are always masked.'
-              : 'confidential and restricted values are masked for you.'}
+              : 'confidential and restricted values are masked for you.'}{me.can_reveal ? ' You can reveal encrypted values (logged).' : ''}
           </span>
         </div>
         <Note msg={msg} />
         <div style={{ fontSize: 11, color: '#6B7280', marginTop: 8 }}>
           The AI provider never receives raw sensitive values. Restricted columns (PAN, Aadhaar, cards, bank accounts) are
-          also masked in the warehouse at load time.
+          encrypted in memory while the data is extracted, so staging and the warehouse only ever hold encrypted values.
         </div>
       </div>
 
@@ -149,14 +159,16 @@ function PrivacyTab({ connectors, connectorId, setConnectorId }) {
                     <td style={{ padding: '6px 8px' }}>
                       {admin ? (
                         <select value={p.method} onChange={e => patch(p.id, { method: e.target.value })} style={{ ...input, padding: '3px 6px' }}>
-                          {(me.methods || []).map(m => <option key={m} value={m}>{m}</option>)}
+                          {(me.methods || []).filter(m => m !== 'encrypt' || me.encryption_available !== false)
+                            .map(m => <option key={m} value={m}>{METHOD_TEXT[m] || m}</option>)}
                         </select>
-                      ) : p.method}
+                      ) : (METHOD_TEXT[p.method] || p.method)}
                     </td>
                     <td style={{ padding: '6px 8px' }}>
                       <label style={{ fontSize: 11, cursor: admin ? 'pointer' : 'default' }}>
-                        <input type="checkbox" checked={!!p.mask_at_load} disabled={!admin}
-                          onChange={e => patch(p.id, { mask_at_load: e.target.checked })} /> mask at load
+                        <input type="checkbox" checked={!!p.mask_at_load} disabled={!admin || p.method === 'encrypt'}
+                          title={p.method === 'encrypt' ? 'Encrypted columns are always protected at load' : ''}
+                          onChange={e => patch(p.id, { mask_at_load: e.target.checked })} /> {p.method === 'encrypt' ? '🔐 encrypted at load' : 'mask at load'}
                       </label>
                     </td>
                     <td style={{ padding: '6px 8px', color: st.fg, fontWeight: 600 }}>{st.text}</td>
@@ -189,7 +201,164 @@ function PrivacyTab({ connectors, connectorId, setConnectorId }) {
           )}
         </div>
       )}
+
+      {me.can_reveal && <EncryptionPanel admin={admin} />}
     </div>
+  )
+}
+
+// ──────────────────────────────────────────── Encryption: reveal, audit log, keys
+function EncryptionPanel({ admin }) {
+  const [info, setInfo] = useState(null)
+  const [log, setLog] = useState({ entries: [], chain: null })
+  const [form, setForm] = useState({ value: '', reason: '', password: '' })
+  const [shown, setShown] = useState(null)
+  const [left, setLeft] = useState(0)
+  const [msg, setMsg] = useState('')
+  const [shred, setShred] = useState({ workspace: '', confirm: '', password: '' })
+
+  const load = useCallback(async () => {
+    try {
+      const [a, b] = await Promise.all([api.get('/privacy/encryption'), api.get('/privacy/reveal-log?limit=50')])
+      setInfo(a.data); setLog(b.data)
+    } catch (e) { setMsg('⚠ ' + err(e)) }
+  }, [])
+  useEffect(() => { load() }, [load])
+
+  // a revealed value stays on screen for 30 seconds, then is wiped from memory
+  useEffect(() => {
+    if (!shown) return
+    if (left <= 0) { setShown(null); return }
+    const t = setTimeout(() => setLeft(left - 1), 1000)
+    return () => clearTimeout(t)
+  }, [shown, left])
+  useEffect(() => () => setShown(null), [])
+
+  const reveal = async () => {
+    setMsg(''); setShown(null)
+    try {
+      const { data } = await api.post('/privacy/reveal', form)
+      setShown(data); setLeft(data.show_seconds || 30)
+      setForm(f => ({ ...f, password: '' }))
+    } catch (e) { setMsg('⚠ ' + err(e)); setForm(f => ({ ...f, password: '' })) }
+    load()
+  }
+  const doShred = async () => {
+    setMsg('')
+    try {
+      const { data } = await api.post('/privacy/keys/shred', shred)
+      setMsg(`✓ ${data.shredded_keys} key(s) destroyed. Values encrypted for ${shred.workspace} can never be revealed again.`)
+      setShred({ workspace: '', confirm: '', password: '' })
+    } catch (e) { setMsg('⚠ ' + err(e)); setShred(s => ({ ...s, password: '' })) }
+    load()
+  }
+  const workspaces = Object.entries(info?.workspaces || {}).filter(([, w]) => (w.keys || []).length)
+
+  return (
+    <>
+      <div style={card}>
+        <div style={label}>🔓 Reveal an encrypted value</div>
+        <div style={{ fontSize: 11, color: '#6B7280', marginBottom: 10 }}>
+          Every reveal is recorded with your name and reason, and needs your password. Allowed roles: {(info?.reveal_roles || []).join(', ')}.
+        </div>
+        <div style={{ display: 'grid', gap: 8, maxWidth: 640 }}>
+          <input style={input} placeholder="Encrypted value (starts with enc:)" value={form.value}
+            onChange={e => setForm({ ...form, value: e.target.value })} />
+          <input style={input} placeholder="Reason, e.g. fraud case FR-2291 (required)" value={form.reason}
+            onChange={e => setForm({ ...form, reason: e.target.value })} />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input style={{ ...input, flex: 1 }} type="password" autoComplete="current-password" placeholder="Your password"
+              value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
+            <button style={btn('#7C2D12')} disabled={!form.value || form.reason.trim().length < 10 || !form.password} onClick={reveal}>Reveal</button>
+          </div>
+        </div>
+        {shown && (
+          <div style={{ marginTop: 12, padding: '10px 12px', border: '1px solid #FCA5A5', background: '#FEF2F2', borderRadius: 8, maxWidth: 640 }}>
+            <div style={{ fontSize: 11, color: '#B91C1C', marginBottom: 4 }}>{shown.category} · hidden again in {left}s · logged as #{shown.log_id}</div>
+            <div style={{ fontFamily: 'monospace', fontSize: 15, fontWeight: 700, userSelect: 'all' }}>{shown.value}</div>
+            <button style={{ ...btn('#fff', '#6B7280', '1px solid #D1D5DB'), marginTop: 8 }} onClick={() => setShown(null)}>Hide now</button>
+          </div>
+        )}
+        <Note msg={msg} />
+      </div>
+
+      <div style={card}>
+        <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+          <div style={label}>Reveal audit log</div>
+          {log.chain && (
+            <span style={{ marginLeft: 'auto' }}>
+              {log.chain.ok
+                ? <Badge bg="#F0FDF4" fg="#15803D">✓ Untampered ({log.chain.entries} entries)</Badge>
+                : <Badge bg="#FEF2F2" fg="#B91C1C">⚠ Log was altered at entry #{log.chain.broken_at}</Badge>}
+            </span>
+          )}
+        </div>
+        {log.entries.length === 0 ? <div style={{ fontSize: 12, color: '#9CA3AF' }}>No reveals yet.</div> : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+            <thead><tr style={{ textAlign: 'left', color: '#6B7280' }}>
+              {['When', 'Who', 'Type', 'Value ref', 'Reason', 'Result'].map(h => <th key={h} style={{ padding: '6px 8px', fontWeight: 600 }}>{h}</th>)}
+            </tr></thead>
+            <tbody>{log.entries.map(e => {
+              const o = OUTCOME[e.outcome] || { fg: '#6B7280', text: e.outcome }
+              return (
+                <tr key={e.id} style={{ borderTop: '1px solid #F3F4F6' }}>
+                  <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{new Date(e.at).toLocaleString()}</td>
+                  <td style={{ padding: '6px 8px' }}>{e.email} <span style={{ color: '#9CA3AF' }}>({e.role})</span></td>
+                  <td style={{ padding: '6px 8px' }}>{e.category || '—'}</td>
+                  <td style={{ padding: '6px 8px', fontFamily: 'monospace', fontSize: 11 }}>{e.value_ref || '—'}</td>
+                  <td style={{ padding: '6px 8px' }}>{e.reason}</td>
+                  <td style={{ padding: '6px 8px', color: o.fg, fontWeight: 600 }}>{o.text}</td>
+                </tr>
+              )
+            })}</tbody>
+          </table>
+        )}
+      </div>
+
+      <div style={card}>
+        <div style={label}>🔑 Encryption keys</div>
+        <div style={{ fontSize: 11, color: '#6B7280', marginBottom: 10 }}>
+          Each workspace has its own data key, stored only wrapped by the master key ({workspaces[0]?.[1]?.provider || 'local'} key
+          provider). Back up the master key file: without it nothing encrypted can be revealed.
+        </div>
+        {workspaces.length === 0 ? <div style={{ fontSize: 12, color: '#9CA3AF' }}>No keys yet: one is created the first time a pipeline encrypts a column.</div> : (
+          <table style={{ borderCollapse: 'collapse', fontSize: 12 }}>
+            <thead><tr style={{ textAlign: 'left', color: '#6B7280' }}>
+              {['Workspace', 'Key version', 'Created', 'State'].map(h => <th key={h} style={{ padding: '6px 8px', fontWeight: 600 }}>{h}</th>)}
+            </tr></thead>
+            <tbody>{workspaces.flatMap(([ws, w]) => w.keys.map(k => (
+              <tr key={ws + k.version} style={{ borderTop: '1px solid #F3F4F6' }}>
+                <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{ws}</td>
+                <td style={{ padding: '6px 8px' }}>v{k.version}</td>
+                <td style={{ padding: '6px 8px' }}>{k.created_at ? new Date(k.created_at).toLocaleDateString() : '—'}</td>
+                <td style={{ padding: '6px 8px', fontWeight: 600, color: k.shredded ? '#B91C1C' : '#15803D' }}>{k.shredded ? 'Shredded' : 'Active'}</td>
+              </tr>
+            )))}</tbody>
+          </table>
+        )}
+        {admin && workspaces.length > 0 && (
+          <details style={{ marginTop: 12 }}>
+            <summary style={{ fontSize: 12, color: '#B91C1C', cursor: 'pointer', fontWeight: 600 }}>Crypto-shred a workspace (irreversible)</summary>
+            <div style={{ fontSize: 11, color: '#6B7280', margin: '8px 0' }}>
+              Destroys the workspace's keys. Every value encrypted for it, in every table and backup, becomes permanently unreadable.
+              Use when a client leaves or asks for erasure.
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <select style={input} value={shred.workspace} onChange={e => setShred({ ...shred, workspace: e.target.value, confirm: '' })}>
+                <option value="">Workspace…</option>
+                {workspaces.map(([ws]) => <option key={ws} value={ws}>{ws}</option>)}
+              </select>
+              <input style={input} placeholder={shred.workspace ? `Type: SHRED ${shred.workspace}` : 'Confirmation'} value={shred.confirm}
+                onChange={e => setShred({ ...shred, confirm: e.target.value })} />
+              <input style={input} type="password" autoComplete="current-password" placeholder="Your password" value={shred.password}
+                onChange={e => setShred({ ...shred, password: e.target.value })} />
+              <button style={btn('#B91C1C')} disabled={!shred.workspace || shred.confirm !== `SHRED ${shred.workspace}` || !shred.password}
+                onClick={doShred}>Destroy keys</button>
+            </div>
+          </details>
+        )}
+      </div>
+    </>
   )
 }
 

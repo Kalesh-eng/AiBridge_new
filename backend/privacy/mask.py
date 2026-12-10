@@ -22,7 +22,7 @@ from typing import Any, Dict, Tuple
 
 from . import detect
 
-METHODS = ("partial", "redact", "tokenize", "generalize", "none")
+METHODS = ("encrypt", "partial", "redact", "tokenize", "generalize", "none")
 
 
 def _key() -> bytes:
@@ -92,6 +92,11 @@ def generalize(value: Any, category: str = "") -> Any:
 def apply(value: Any, method: str, category: str = "") -> Any:
     if value is None or method == "none":
         return value
+    if isinstance(value, str) and value.startswith("enc:"):
+        return value  # already encrypted at load: safe to show, never re-masked
+    if method == "encrypt":
+        # Encryption happens at load (privacy.protect). A raw value seen at read time is shown partially masked.
+        return partial(value, category)
     if method == "redact":
         return "[REDACTED]"
     if method == "tokenize":

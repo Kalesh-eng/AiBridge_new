@@ -8,13 +8,14 @@ Page: **🛡️ Data Governance** (`/governance`) in the AI Team section of the 
 
 | Level | Examples | Admin sees | Analyst sees | AI provider sees | Warehouse |
 |---|---|---|---|---|---|
-| Restricted | PAN, Aadhaar, card no, bank account, IBAN, passport, passwords | masked | masked | masked | masked at load |
+| Restricted | PAN, Aadhaar, card no, bank account, IBAN, passport, passwords | masked | masked | masked | **encrypted during extraction** |
 | Confidential | name, email, phone, address, date of birth, IP, vehicle reg, salary | real | masked | masked | real (masked on read) |
 
 **Flow:** Data Governance → Privacy → pick a source → **Scan**. Quinn reads up to 500 rows per table,
 flags columns by name and by validated value patterns (Luhn for cards, Verhoeff for Aadhaar), and asks
 for approval in Mission Control → HIL Queue. Nothing is masked until approved. Each column's method
-(`partial`, `tokenize`, `redact`, `generalize`, `none`) and "mask at load" can be changed by an admin.
+(`encrypt`, `partial`, `tokenize`, `redact`, `generalize`, `none`) and "mask at load" can be changed by an admin.
+Restricted types default to `encrypt`; choosing `encrypt` always turns on "at load".
 
 **Where it's enforced**
 
@@ -26,11 +27,58 @@ for approval in Mission Control → HIL Queue. Nothing is masked until approved.
    `POST /privacy/roles {email, role}`.
 3. **Logs/audit:** `dq_audit_log` rows, the live pipeline log, the agent feed, and login tokens in the
    uvicorn access log.
-4. **Warehouse at load:** restricted columns are rewritten in `staging.stg_<table>` after the quality
-   check and before the warehouse scripts. If that fails, the load stops (never loads raw data).
+4. **Extraction (staging + warehouse):** "at load" columns are encrypted or masked *in memory* while the source
+   is read, so the real value is never written to staging or the warehouse. If that fails, the extraction
+   fails (never loads raw data). Columns not caught there (e.g. a policy added mid-run) are rewritten in
+   `staging.stg_<table>` before the warehouse scripts; values already encrypted are left as they are.
 
 **Settings (`.env`)**: `MASKING_KEY=<long random string>` for tokens (falls back to `SECRET_KEY`;
 set it once and keep it, or tokens change). `PRIVACY_ENABLED=0` switches masking off.
+
+## Encryption (`privacy/crypto.py`, `protect.py`, `reveal.py`)
+
+**Why:** a stolen database dump, a leaked backup or a SQL-injected query must not expose a single PAN.
+The warehouse holds `enc:v1:pan:Lbz…`; the real value can only be recovered with the master key, by a
+permitted person, with a reason, and every reveal is logged.
+
+**How it works**
+
+- **AES-256-SIV, deterministic.** The same PAN always encrypts to the same text, so joins, `GROUP BY`
+  and `COUNT(DISTINCT)` on encrypted columns still work. (Trade-off: someone with read access can see
+  that two rows share a value, not what it is.)
+- **Bound to workspace and type.** A ciphertext moved to another client's workspace, relabelled as another
+  column type, or changed by one character fails to decrypt.
+- **Envelope keys.** Each workspace has its own data key, stored in `public.privacy_keys` only *wrapped*
+  (AES-256-GCM) by the master key. The master key is never in the database or the repo.
+- **Reveal** (`POST /privacy/reveal`, Privacy tab → 🔓 Reveal): roles `admin` and `compliance` only, a reason
+  of at least 10 characters, and the user's password again. 20 reveals per hour per user; 5 wrong passwords
+  lock reveal for an hour. The value is shown for 30 seconds and the response is never cached.
+- **Audit log** (`public.privacy_reveal_log`): who, when, role, type, a hash reference of the value (never
+  the value), reason and outcome, including refusals. Entries are hash-chained: editing or deleting a row
+  shows "Log was altered at entry #N" on the Privacy tab.
+- **Crypto-shredding** (admin, Privacy tab → Encryption keys): destroys a workspace's keys, which makes
+  every value encrypted for it unreadable everywhere, backups included. For a client leaving or an
+  erasure request. Irreversible.
+
+**Master key: back it up.** First use creates `~/.aibridge/keys/master.key` (permissions 600). Without
+it, no encrypted value can ever be revealed. Keep a copy in a password manager or offline, never in git.
+
+| Setting (`.env`) | Default | Meaning |
+|---|---|---|
+| `AIBRIDGE_KEY_PROVIDER` | `local` | Where the master key lives. `aws` / `azure` / `gcp` / `vault`: planned |
+| `AIBRIDGE_MASTER_KEY_FILE` | `~/.aibridge/keys/master.key` | Key file location |
+| `AIBRIDGE_MASTER_KEY` | — | The key itself (base64, 32 bytes) instead of a file, e.g. from a secrets manager |
+| `REVEAL_ROLES` | `admin,compliance` | Roles that may reveal |
+| `REVEAL_LIMIT_PER_HOUR` | `20` | Reveals per user per hour |
+| `REVEAL_FAILS_PER_HOUR` | `5` | Wrong passwords before reveal locks |
+| `SECURITY_ALERT_CHAT_ID` | — | Telegram chat that gets an alert on every reveal or refusal |
+
+Give someone the compliance role: `POST /privacy/roles {"email": "...", "role": "compliance"}`.
+
+**Limits today:** data that was already loaded with irreversible masking stays masked (re-run the
+pipeline to load it encrypted). Reveal roles apply to the whole installation (one company per install).
+With a source in the same database as the warehouse, the raw source tables are still there. Cloud key
+services and MFA for reveal are next.
 
 ## Data dictionary (`backend/dictionary/`)
 
@@ -83,6 +131,9 @@ For PDFs and Word files: `pip install pypdf python-docx`.
 
 ```bash
 cd backend
-AGENT_TEST_PG="host=localhost port=5433 user=postgres password=..." python -m pytest tests/test_agent_engine.py -q
+AGENT_TEST_PG="host=localhost port=5432 user=postgres password=..." python -m pytest tests -q
 ```
-23 tests (agents, masking, dictionary, specialists). They create and drop their own `aibridge_agent_test` database.
+`test_encryption.py` attacks the encryption the way an intruder would: a staging dump with no raw values,
+a stolen database with the wrong master key, moved or edited ciphertext, reveal without role, reason or
+password, bulk reveal, password guessing, a tampered audit log, and shredded keys.
+Tests They create and drop their own `aibridge_agent_test` database.

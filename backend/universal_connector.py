@@ -546,12 +546,14 @@ def extract_table_universal(
     source_schema: str,
     table: str,
     staging_schema: str,
-    selected_columns: list = None
+    selected_columns: list = None,
+    protect=None,
 ) -> dict:
     """
     Extract one table from ANY source database into PostgreSQL staging.
     Source can be any supported DB.
     Target (staging) is any supported DB — client choice.
+    protect(df, table) -> df encrypts/masks sensitive columns in memory before anything is written.
     """
     stg = f"stg_{table}"
 
@@ -567,7 +569,15 @@ def extract_table_universal(
             col_sql = "*"
 
         # ── Same DB PostgreSQL → fast SQL copy ────────────────────────────────
-        if same_db and src_ct in ("postgres", "postgresql", "redshift"):
+        # (skipped when the table has sensitive columns: they are protected in Python first)
+        sensitive = False
+        if protect is not None:
+            try:
+                from privacy.protect import needs_protection
+                sensitive = needs_protection(source_config.get("connector_id"), table)
+            except ImportError:
+                sensitive = False
+        if same_db and src_ct in ("postgres", "postgresql", "redshift") and not sensitive:
             import psycopg2
             conn = _pg_connect(target_config)
             conn.autocommit = False
@@ -587,6 +597,8 @@ def extract_table_universal(
         # ── Different DB or non-PostgreSQL source → pandas transfer ──────────
         else:
             df = _read_table_as_dataframe(source_config, source_schema, table, selected_columns)
+            if protect is not None:
+                df = protect(df, table)  # raises on failure: raw values are never written
             df["_loaded_at"] = pd.Timestamp.utcnow()
             # Round all float/double columns to 2 decimal places
             # This ensures dim and fact JOIN values always match

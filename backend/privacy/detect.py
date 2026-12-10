@@ -14,14 +14,14 @@ from typing import Any, Dict, Iterable, List, Optional
 
 # category -> (level, default masking method)
 CATEGORIES: Dict[str, Dict[str, str]] = {
-    "pan":          {"level": "restricted",   "method": "partial",  "label": "PAN"},
-    "aadhaar":      {"level": "restricted",   "method": "partial",  "label": "Aadhaar"},
-    "card_number":  {"level": "restricted",   "method": "partial",  "label": "Card number"},
-    "bank_account": {"level": "restricted",   "method": "partial",  "label": "Bank account"},
-    "iban":         {"level": "restricted",   "method": "partial",  "label": "IBAN"},
-    "passport":     {"level": "restricted",   "method": "redact",   "label": "Passport"},
-    "secret":       {"level": "restricted",   "method": "redact",   "label": "Password / secret"},
-    "national_id":  {"level": "restricted",   "method": "redact",   "label": "National ID / SSN"},
+    "pan":          {"level": "restricted",   "method": "encrypt",   "label": "PAN"},
+    "aadhaar":      {"level": "restricted",   "method": "encrypt",   "label": "Aadhaar"},
+    "card_number":  {"level": "restricted",   "method": "encrypt",   "label": "Card number"},
+    "bank_account": {"level": "restricted",   "method": "encrypt",   "label": "Bank account"},
+    "iban":         {"level": "restricted",   "method": "encrypt",   "label": "IBAN"},
+    "passport":     {"level": "restricted",   "method": "encrypt",    "label": "Passport"},
+    "secret":       {"level": "restricted",   "method": "encrypt",    "label": "Password / secret"},
+    "national_id":  {"level": "restricted",   "method": "encrypt",    "label": "National ID / SSN"},
     "email":        {"level": "confidential", "method": "partial",  "label": "Email"},
     "phone":        {"level": "confidential", "method": "partial",  "label": "Phone"},
     "person_name":  {"level": "confidential", "method": "partial",  "label": "Person name"},

@@ -57,7 +57,7 @@ def _is_duckdb(config: dict) -> bool:
 def _extract_from_duckdb(source_config: dict, table_name: str,
                           target_config: dict, staging_schema: str,
                           selected_columns: list = None,
-                          should_stop_fn=None, log_fn=None) -> dict:
+                          should_stop_fn=None, log_fn=None, protect=None) -> dict:
     """
     Extract a DuckDB table → staging PostgreSQL.
     source_config.username = path to DuckDB file
@@ -79,6 +79,13 @@ def _extract_from_duckdb(source_config: dict, table_name: str,
     except Exception as e:
         con.close()
         return {"success": False, "error": str(e), "rows": 0}
+
+    if protect is not None:
+        try:
+            df = protect(df, table_name)  # sensitive columns encrypted in memory before writing
+        except Exception as e:
+            return {"success": False, "error": f"protecting sensitive columns failed (nothing loaded): {e}",
+                    "rows": 0}
 
     # Write to staging PostgreSQL
     try:
@@ -157,6 +164,12 @@ def extract_to_staging(source_tables: list, source_config: dict,
     lg(f"Source: {source_config.get('host')}/{source_config.get('database')}/{source_schema} [{src_type}]")
     lg(f"Target: {target_config.get('host')}/{target_config.get('database')}/{staging_schema} [{tgt_type}]")
     lg(f"Tables to extract: {len(source_tables)} — {source_tables}")
+    protect = None
+    try:
+        from privacy.protect import make_protector
+        protect = make_protector(source_config.get("connector_id"), staging_schema, lg)
+    except ImportError:
+        pass
 
     if not source_tables:
         lg("✗ ERROR: No source tables provided.")
@@ -185,13 +198,15 @@ def extract_to_staging(source_tables: list, source_config: dict,
                     table_name     = table,
                     target_config  = target_config,
                     staging_schema = staging_schema,
-                    selected_columns = sel_cols
+                    selected_columns = sel_cols,
+                    protect        = protect,
                 )
             else:
                 result = extract_table_universal(
                     source_config=source_config, target_config=target_config,
                     source_schema=source_schema, table=table,
-                    staging_schema=staging_schema, selected_columns=sel_cols
+                    staging_schema=staging_schema, selected_columns=sel_cols,
+                    protect=protect,
                 )
 
             if result["success"]:

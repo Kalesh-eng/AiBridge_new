@@ -20,7 +20,7 @@ SECRET_KEY = os.getenv("SECRET_KEY", "aibridge-secret-key")
 ALGORITHM  = os.getenv("JWT_ALGORITHM", "HS256")
 EXPIRE_MIN = int(os.getenv("JWT_EXPIRE_MINUTES", 10080))
 
-pwd_ctx  = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=4)
+pwd_ctx  = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12)  # 4 was far too weak; old hashes still verify
 security = HTTPBearer()
 
 # In-memory reset token store (use Redis in production)

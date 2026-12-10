@@ -143,6 +143,7 @@ def env(tmp_path_factory):
         "AGENT_SELF_URL": f"http://127.0.0.1:{port}",
         # tiny pool: 10 agents + API must queue for connections, never fail
         "AGENT_PG_POOL_MAX": "3",
+        "AIBRIDGE_MASTER_KEY_FILE": str(repo.parent / "keys" / "master.key"),  # never the real ~/.aibridge key
     })
     os.environ.pop("DATABASE_URL", None)
     yield {"base": base, "repo": repo, "port": port}
@@ -576,9 +577,10 @@ def test_warehouse_gets_masked_data_at_load(client, env):
     n = privacy.mask_staging(target, "staging", "c-crm", ["customers"], log=lambda m: None)
     assert n > 0
     pans = [r[0] for r in db(env, "SELECT pan_number FROM staging.stg_customers ORDER BY customer_id")]
-    assert pans[0] == "XXXXX1234X" and not any(p.startswith("ABC") for p in pans)
+    # PAN defaults to 'encrypt': the warehouse holds ciphertext, never the PAN (not even a masked form)
+    assert all(p.startswith("enc:v1:pan:") for p in pans) and not any("1234" in p for p in pans)
     cards = [r[0] for r in db(env, "SELECT card_no FROM staging.stg_customers")]
-    assert all(c.startswith("**** **** ****") for c in cards)
+    assert all(c.startswith("enc:v1:card_number:") for c in cards) and "4111111111111111" not in str(cards)
     emails = [r[0] for r in db(env, "SELECT email FROM staging.stg_customers")]
     assert "kalesh@example.com" in emails  # confidential: masked on read, not at load
 

@@ -19,3 +19,7 @@ notes.txt
 backend/.env
 backend/backend_.env
 backend/env
+
+# encryption master keys: never commit
+*.key
+.aibridge/
