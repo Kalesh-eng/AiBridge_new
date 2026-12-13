@@ -19,7 +19,10 @@ class ScopeError(Exception):
 
 BLOCKED_FUNCTIONS = {"dblink", "dblink_exec", "query_to_xml", "query_to_xml_and_xmlschema", "table_to_xml",
                      "cursor_to_xml", "pg_read_file", "pg_read_binary_file", "lo_import", "lo_export",
-                     "pg_ls_dir", "pg_stat_file", "current_setting", "set_config"}
+                     "pg_ls_dir", "pg_stat_file", "current_setting", "set_config",
+                     "pg_sleep", "pg_sleep_for", "pg_sleep_until", "pg_terminate_backend", "pg_cancel_backend",
+                     "pg_advisory_lock", "pg_advisory_xact_lock", "pg_try_advisory_lock", "pg_reload_conf",
+                     "pg_rotate_logfile", "lo_get", "lo_put", "lo_from_bytea", "pg_logical_emit_message"}
 
 
 def _key(schema: Optional[str], table: str) -> Tuple[str, str]:
@@ -61,9 +64,18 @@ def apply_scope(sql: str, scope: Iterable[Dict[str, Any]]) -> str:
         return _fallback(sql, allowed)
 
     try:
-        tree = sqlglot.parse_one(sql, read="postgres")
+        statements = [t for t in sqlglot.parse(sql, read="postgres") if t is not None]
     except Exception as exc:
         raise ScopeError(f"couldn't read the SQL to check the department's limits: {exc}")
+    if len(statements) != 1:
+        raise ScopeError("only one query at a time")
+    tree = statements[0]
+    readers = tuple(c for c in (getattr(exp, n, None) for n in ("Select", "Union", "Intersect", "Except"))
+                    if c is not None)
+    if not isinstance(tree, readers):
+        raise ScopeError("department assistants can only read data (SELECT)")
+    if tree.find(exp.Lock) is not None or tree.find(exp.Into) is not None:
+        raise ScopeError("department assistants can only read data (no locks or SELECT INTO)")
 
     for fn in tree.find_all(exp.Func):
         name = (fn.name if isinstance(fn, exp.Anonymous) else fn.sql_name()).lower()
@@ -92,6 +104,9 @@ def apply_scope(sql: str, scope: Iterable[Dict[str, Any]]) -> str:
         key = (schema, name)
         if key not in allowed:
             raise ScopeError(f"{schema}.{name} is outside this department's data")
+        if not (t.db or ""):
+            # pin it to the department's schema; left bare, Postgres' search_path could pick another table
+            t.set("db", exp.to_identifier(schema))
         row_filter = allowed[key]
         if row_filter:
             replacements.append((t, schema, name, row_filter))
