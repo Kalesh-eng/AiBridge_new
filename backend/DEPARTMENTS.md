@@ -45,6 +45,12 @@ functions that run hidden SQL or read files, writes, locks, sleeps, multiple sta
 can't be talked around, bare table names pinned to the department's schema (a look-alike table planted in
 `public` is never read), and a bank, an insurer and a retailer kept apart.
 
+**Live, by hand: Departments tab → pick a department → 💬 Try it live.** Ask anything as a member of that
+department (real AI, real data, its own limits; drafts too) and see the answer or refusal, the team it points
+to, the meaning it used, the rows and the SQL that ran. Your own department choice isn't changed. No
+departments yet? **Load Bank / Insurance / Retail** puts a sample business into your workspace (marked
+"sample", with a "Sample … (demo data)" connector) with suggested questions; **remove** takes it out again.
+
 **Context and business, with the real AI: Data Governance → 🧪 Department Test.** Pick Bank, Insurance
 and/or Retail and press **Run**. Each business is set up in a sealed test workspace (`eval:<business>`, demo
 data in `demo_bank` / `demo_insurance` / `demo_retail`), so your own departments and data are never touched.

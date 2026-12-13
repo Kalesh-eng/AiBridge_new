@@ -112,3 +112,35 @@ def test_full_run_through_the_page(evalclient, env):  # noqa: F811
     assert runs[0]["id"] == run["id"] and runs[0]["score"]["total"] == 18
     again = evalclient.get(f"/departments/eval/runs/{run['id']}").json()
     assert len(again["results"]) == 18
+
+
+# ---------------------------------------------------------------- try it live from the Departments tab
+def test_sample_business_and_try_it_live(evalclient):
+    s = evalclient.get("/departments/samples").json()
+    assert s["loaded"] == [] and "Loans" in s["suggestions"]
+    before = evalclient.get("/departments/me").json()["current"]
+
+    r = evalclient.post("/departments/samples/bank")
+    assert r.status_code == 200, r.text
+    assert evalclient.post("/departments/samples/bank").status_code == 409  # already loaded
+    depts = {d["name"]: d for d in evalclient.get("/departments").json()["departments"]}
+    assert {"Loans", "Fixed Deposits", "Credit Cards", "Insurance"} <= set(depts)
+    assert depts["Loans"]["source"] == "sample:bank"
+    assert evalclient.get("/departments/samples").json()["loaded"] == ["bank"]
+
+    a = evalclient.post(f"/departments/{depts['Loans']['id']}/try", json={"question": "What is our average ROI?"}).json()
+    assert a["type"] == "answer" and "product_type = 'LOAN'" in a["sql"] and a["seconds"] >= 0
+    assert 10.0 in [float(v) for row in a["rows"] for v in (row.values() if isinstance(row, dict) else row)]
+    a = evalclient.post(f"/departments/{depts['Loans']['id']}/try",
+                        json={"question": "How many fixed deposits mature in 2027?"}).json()
+    assert a["type"] == "refused" and a["belongs_to"] == "Fixed Deposits"
+
+    # drafts can be tried before going live
+    evalclient.patch(f"/departments/{depts['Fixed Deposits']['id']}", json={"status": "draft"})
+    a = evalclient.post(f"/departments/{depts['Fixed Deposits']['id']}/try", json={"question": "What is our average ROI?"}).json()
+    assert a["type"] == "answer"
+    # trying doesn't change the admin's own department
+    assert evalclient.get("/departments/me").json()["current"] == before
+
+    assert evalclient.delete("/departments/samples/bank").json()["removed"] == 4
+    assert evalclient.get("/departments").json()["departments"] == []

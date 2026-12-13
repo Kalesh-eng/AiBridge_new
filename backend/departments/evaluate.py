@@ -312,32 +312,90 @@ def scenarios() -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ the run
-def _prepare(biz: str) -> Dict[str, str]:
-    """Seed demo data, register its connector and build the business's departments in a sealed workspace."""
+def _build(biz: str, ws: str, cid: str, connector_ws: str, connector_name: str, active: bool,
+           source: str) -> Dict[str, str]:
+    """Seed the business's demo data, register its connector and create its departments in workspace ws."""
     from agent_engine.config import settings
     from . import store as dstore
 
-    cfg, ws = SETUP[biz], f"eval:{biz}"
+    cfg = SETUP[biz]
     with _store().cursor() as cur:
         cur.execute(SEED[biz])
-    cid = f"eval-{biz}"
     with _store().app_cursor() as cur:
         cur.execute("DELETE FROM public.connectors WHERE id=%s", (cid,))
         cur.execute("INSERT INTO public.connectors (id, workspace_id, name, connector_type, role, host, port, "
                     "database_name, username, password, source_schema, is_active) "
-                    "VALUES (%s,'eval',%s,'postgres','source',%s,%s,%s,%s,%s,%s,false)",
-                    (cid, cfg["connector"], settings.pg_host, settings.pg_port, settings.pg_db,
-                     settings.pg_user, settings.pg_password, cfg["schema"]))
-    for d in dstore.list_departments(ws):
-        dstore.delete_department(d["id"], ws)
+                    "VALUES (%s,%s,%s,'postgres','source',%s,%s,%s,%s,%s,%s,%s)",
+                    (cid, connector_ws, connector_name, settings.pg_host, settings.pg_port, settings.pg_db,
+                     settings.pg_user, settings.pg_password, cfg["schema"], active))
     ids = {}
     for name, (desc, terms, tables) in cfg["departments"].items():
-        d = dstore.save_department(ws, name, desc, None, "active", "eval")
+        d = dstore.save_department(ws, name, desc, None, "active", source)
         ids[name] = d["id"]
         dstore.set_terms(d["id"], [{"term": t, "meaning": m} for t, m in terms])
         dstore.set_scope(d["id"], [{"connector_id": cid, "schema_name": cfg["schema"], "table_name": t,
                                     "row_filter": f} for t, f in tables])
     return ids
+
+
+def _prepare(biz: str) -> Dict[str, str]:
+    """Test run: a sealed workspace per business, so the client's own departments are never touched."""
+    from . import store as dstore
+    ws = f"eval:{biz}"
+    for d in dstore.list_departments(ws):
+        dstore.delete_department(d["id"], ws)
+    return _build(biz, ws, f"eval-{biz}", "eval", SETUP[biz]["connector"], False, "eval")
+
+
+# ------------------------------------------------------------------ sample businesses in the real workspace
+BIZ_NAMES = {"bank": "Bank", "insurance": "Insurance", "retail": "Retail"}
+
+
+def _sample_connector(biz: str, ws: str) -> str:
+    return f"sample-{biz}-{uuid.uuid5(uuid.NAMESPACE_URL, ws).hex[:8]}"
+
+
+def samples_loaded(ws: str) -> List[str]:
+    from . import store as dstore
+    sources = {d.get("source") for d in dstore.list_departments(ws)}
+    return [b for b in SETUP if f"sample:{b}" in sources]
+
+
+def load_sample(biz: str, ws: str) -> Dict[str, Any]:
+    """Put a sample business's departments into the user's own workspace, to try them live."""
+    from . import store as dstore
+    if biz not in SETUP:
+        raise KeyError(f"no sample business '{biz}'")
+    if biz in samples_loaded(ws):
+        raise ValueError(f"The {BIZ_NAMES[biz]} sample is already loaded.")
+    taken = {d["name"].lower() for d in dstore.list_departments(ws)}
+    clash = [n for n in SETUP[biz]["departments"] if n.lower() in taken]
+    if clash:
+        raise ValueError(f"You already have departments named {', '.join(clash)}; rename or remove them first.")
+    ids = _build(biz, ws, _sample_connector(biz, ws), ws, f"Sample {BIZ_NAMES[biz]} (demo data)", True,
+                 f"sample:{biz}")
+    return {"business": biz, "departments": list(ids)}
+
+
+def remove_sample(biz: str, ws: str) -> int:
+    from . import store as dstore
+    n = 0
+    for d in dstore.list_departments(ws):
+        if d.get("source") == f"sample:{biz}":
+            n += bool(dstore.delete_department(d["id"], ws))
+    with _store().app_cursor() as cur:
+        cur.execute("UPDATE public.connectors SET is_active=false WHERE id=%s", (_sample_connector(biz, ws),))
+    return n
+
+
+def suggestions() -> Dict[str, List[Dict[str, Any]]]:
+    """Questions to try, by department name, with what a good assistant should do."""
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for biz, cases in CASES.items():
+        for dept, q, expect, truth in cases:
+            out.setdefault(dept, []).append({"question": q, "expect": expect,
+                                             "points_to": truth if expect == "refuse" else None})
+    return out
 
 
 def _truth(sql: str) -> float:

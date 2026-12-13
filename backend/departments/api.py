@@ -212,6 +212,56 @@ async def eval_get(run_id: str, user=Depends(get_current_user)):
     return run
 
 
+# ------------------------------------------------------------ try it live (Departments tab)
+class TryIn(BaseModel):
+    question: str
+
+
+@router.get("/samples")
+async def samples(user=Depends(get_current_user)):
+    from agent_engine import runtime
+    from . import evaluate
+    ws = await asyncio.to_thread(_ws, user)
+    return {"loaded": await asyncio.to_thread(evaluate.samples_loaded, ws), "available": list(evaluate.SETUP),
+            "suggestions": evaluate.suggestions(), "engine_running": bool(runtime.running)}
+
+
+@router.post("/samples/{business}")
+async def load_sample(business: str, user=Depends(get_current_user)):
+    _admin(user)
+    from . import evaluate
+    ws = await asyncio.to_thread(_ws, user)
+    try:
+        return await asyncio.to_thread(evaluate.load_sample, business, ws)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc).strip("'\""))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.delete("/samples/{business}")
+async def remove_sample(business: str, user=Depends(get_current_user)):
+    _admin(user)
+    from . import evaluate
+    ws = await asyncio.to_thread(_ws, user)
+    return {"removed": await asyncio.to_thread(evaluate.remove_sample, business, ws)}
+
+
+@router.post("/{dept_id}/try")
+async def try_department(dept_id: str, body: TryIn, user=Depends(get_current_user)):
+    """Ask as a member of this department (admins; drafts too), without changing the admin's own department."""
+    import time
+    _admin(user)
+    d = await asyncio.to_thread(_own, dept_id, user)
+    if len(body.question.strip()) < 2:
+        raise HTTPException(400, "Ask a question.")
+    key = "try:" + assistant.user_key(user)
+    await asyncio.to_thread(store.set_current, key, d["workspace_id"], dept_id, False)
+    t0 = time.time()
+    reply = await assistant.ask(d["workspace_id"], user, body.question, key=key, role=assistant.role_of(user))
+    return {**reply, "seconds": round(time.time() - t0, 1)}
+
+
 @router.get("/{dept_id}")
 async def get_one(dept_id: str, user=Depends(get_current_user)):
     d = await asyncio.to_thread(_own, dept_id, user)
