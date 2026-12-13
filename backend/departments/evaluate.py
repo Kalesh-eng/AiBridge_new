@@ -426,7 +426,7 @@ def scenarios() -> Dict[str, Any]:
 
 # ------------------------------------------------------------------ the run
 def _build(biz: str, ws: str, cid: str, connector_ws: str, connector_name: str, active: bool,
-           source: str) -> Dict[str, str]:
+           source: str, documents: bool = True) -> Dict[str, str]:
     """Seed the business's demo data, register its connector and create its departments in workspace ws."""
     from agent_engine.config import settings
     from . import store as dstore
@@ -449,7 +449,7 @@ def _build(biz: str, ws: str, cid: str, connector_ws: str, connector_name: str, 
         dstore.set_scope(d["id"], [{"connector_id": cid, "schema_name": cfg["schema"], "table_name": t,
                                     "row_filter": f} for t, f in tables])
     from knowledge import store as kb
-    for name, (title, text) in DOCS.get(biz, {}).items():
+    for name, (title, text) in (DOCS.get(biz, {}) if documents else {}).items():
         src = kb.add_source(ws, "document", title, text.strip(), uri=f"sample://{biz}/{name}", created_by=source)
         dstore.set_documents(ids[name], [src["id"]])
     return ids
@@ -486,7 +486,7 @@ def samples_loaded(ws: str) -> List[str]:
     return [b for b in SETUP if f"sample:{b}" in sources]
 
 
-def load_sample(biz: str, ws: str) -> Dict[str, Any]:
+def load_sample(biz: str, ws: str, documents: bool = True) -> Dict[str, Any]:
     """Put a sample business's departments into the user's own workspace, to try them live."""
     from . import store as dstore
     if biz not in SETUP:
@@ -498,8 +498,8 @@ def load_sample(biz: str, ws: str) -> Dict[str, Any]:
     if clash:
         raise ValueError(f"You already have departments named {', '.join(clash)}; rename or remove them first.")
     ids = _build(biz, ws, _sample_connector(biz, ws), ws, f"Sample {BIZ_NAMES[biz]} (demo data)", True,
-                 f"sample:{biz}")
-    return {"business": biz, "departments": list(ids)}
+                 f"sample:{biz}", documents)
+    return {"business": biz, "departments": list(ids), "documents": documents}
 
 
 def remove_sample(biz: str, ws: str) -> int:

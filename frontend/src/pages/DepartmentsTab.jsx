@@ -284,6 +284,7 @@ export default function DepartmentsTab({ connectors }) {
   const [roles, setRoles] = useState('')
   const [samples, setSamples] = useState({ loaded: [], available: [], suggestions: {}, engine_running: true })
   const [sampleBusy, setSampleBusy] = useState('')
+  const [withDocs, setWithDocs] = useState(true)
 
   const load = useCallback(async () => {
     try {
@@ -324,8 +325,10 @@ export default function DepartmentsTab({ connectors }) {
         await api.delete('/departments/samples/' + biz)
         setMsg(`✓ ${SAMPLE[biz].name} sample removed`); setSelected('')
       } else {
-        const { data: r } = await api.post('/departments/samples/' + biz)
-        setMsg(`✓ ${SAMPLE[biz].name} sample loaded: ${r.departments.join(', ')}. Pick one and try it.`)
+        const { data: r } = await api.post(`/departments/samples/${biz}?documents=${withDocs}`)
+        setMsg(`✓ ${SAMPLE[biz].name} sample loaded: ${r.departments.join(', ')}. ` + (r.documents
+          ? 'Pick one and try it.'
+          : 'No policy documents yet: upload them in 🧠 Business Knowledge, then add each to its department under Documents.'))
       }
       await load(); await loadSamples()
     } catch (e) { setMsg('⚠ ' + err(e)) }
@@ -376,6 +379,9 @@ export default function DepartmentsTab({ connectors }) {
               {sampleBusy === b ? '⏳' : SAMPLE[b]?.icon} Load {SAMPLE[b]?.name}
             </button>
           ))}
+          <label style={{ fontSize: 12, color: '#374151', marginLeft: 6, cursor: 'pointer' }}>
+            <input type="checkbox" checked={withDocs} onChange={e => setWithDocs(e.target.checked)} /> with policy documents
+          </label>
         </div>
         <Note msg={msg} />
         <div style={{ fontSize: 11, color: '#6B7280', marginTop: 8 }}>

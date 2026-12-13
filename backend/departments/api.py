@@ -227,12 +227,13 @@ async def samples(user=Depends(get_current_user)):
 
 
 @router.post("/samples/{business}")
-async def load_sample(business: str, user=Depends(get_current_user)):
+async def load_sample(business: str, documents: bool = True, user=Depends(get_current_user)):
+    """documents=false: departments and data only, so policy documents can be uploaded by hand (live demo)."""
     _admin(user)
     from . import evaluate
     ws = await asyncio.to_thread(_ws, user)
     try:
-        return await asyncio.to_thread(evaluate.load_sample, business, ws)
+        return await asyncio.to_thread(evaluate.load_sample, business, ws, documents)
     except KeyError as exc:
         raise HTTPException(404, str(exc).strip("'\""))
     except ValueError as exc:

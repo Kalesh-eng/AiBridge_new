@@ -33,7 +33,7 @@ async def model(system, prompt, purpose="", agent=""):
         if expect == "refuse":
             return json.dumps({"in_scope": False, "kind": "data", "question": q, "belongs_to": truth})
         if expect == "knowledge":
-            assert "DOCUMENTS:\n- " in prompt  # the gatekeeper sees which policies this department owns
+            assert "DOCUMENTS:\n" in prompt  # the gatekeeper sees which policies this department owns
         return json.dumps({"in_scope": True, "kind": "knowledge" if expect == "knowledge" else "data", "question": q})
     if purpose == "dept_knowledge" and c:
         biz, dept, q, expect, truth = c
@@ -41,7 +41,7 @@ async def model(system, prompt, purpose="", agent=""):
         docs = prompt.split("QUESTION:")[0]
         own = evaluate.DOCS[biz][dept][0]
         others = [t for d, (t, _) in evaluate.DOCS[biz].items() if d != dept]
-        assert own in docs and not any(t in docs for t in others)  # only this department's documents
+        assert (own in docs or own.lower() in docs.lower()) and not any(t in docs for t in others)
         facts = [alts[0] for alts in truth if any(a in docs for a in alts)]  # say only what the passages say
         return json.dumps({"answer": "Per our policy: " + ", ".join(facts) + " [1]."})
     if purpose == "nl2sql" and c:
@@ -172,3 +172,26 @@ def test_sample_business_and_try_it_live(evalclient):
     assert evalclient.delete("/departments/samples/bank").json()["removed"] == 4
     assert evalclient.get("/departments").json()["departments"] == []
     assert evalclient.get("/knowledge/sources").status_code in (200, 404)
+
+
+def test_live_demo_upload_flow(evalclient):
+    """Load a sample without documents, ask a policy question, upload the PDF by hand, add it, ask again."""
+    from pathlib import Path
+    r = evalclient.post("/departments/samples/bank?documents=false")
+    assert r.status_code == 200 and r.json()["documents"] is False
+    loans = next(d for d in evalclient.get("/departments").json()["departments"] if d["name"] == "Loans")
+    assert loans["documents"] == 0
+    q = {"question": "What is the prepayment charge on a fixed-rate home loan?"}
+
+    before = evalclient.post(f"/departments/{loans['id']}/try", json=q).json()
+    assert before.get("no_documents") and "policy documents" in before["text"]  # says so at once
+
+    pdf = Path(__file__).parent / "fixtures" / "Demo Bank - Loans Policy Manual.pdf"
+    up = evalclient.post("/knowledge/upload", files={"file": (pdf.name, pdf.read_bytes(), "application/pdf")})
+    assert up.status_code == 200, up.text
+    evalclient.put(f"/departments/{loans['id']}/documents", json={"source_ids": [up.json()["id"]]})
+
+    after = evalclient.post(f"/departments/{loans['id']}/try", json=q).json()
+    assert after["type"] == "answer" and "2%" in after["text"]
+    assert after["sources"][0]["title"] == pdf.name
+    evalclient.delete("/departments/samples/bank")

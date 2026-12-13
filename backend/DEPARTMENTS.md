@@ -53,6 +53,9 @@ departments yet? **Load Bank / Insurance / Retail** puts a sample business into 
 document (Loans policy manual, Fixed deposit rules, Motor claims SOP, Store operations manual…), so policy
 questions ("What is the prepayment charge on a fixed-rate home loan?") are answered from that department's
 documents only, with sources, and other departments' policies are refused with the right team named.
+Untick **with policy documents** to load the departments and data only, then upload the policies by hand
+(🧠 Business Knowledge → upload, then Departments → pick one → Documents): until a department has documents
+it says so at once instead of guessing.
 
 **Context and business, with the real AI: Data Governance → 🧪 Department Test.** Pick Bank, Insurance
 and/or Retail and press **Run**. Each business is set up in a sealed test workspace (`eval:<business>`, demo

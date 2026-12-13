@@ -192,6 +192,10 @@ async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str]
 
     if verdict.get("kind") == "knowledge" or not p["scope"]:
         answer = await knowledge_answer(p, rewritten)
+        if not answer and verdict.get("kind") == "knowledge" and not p["documents"]:
+            return {**base, "type": "answer", "no_documents": True,
+                    "text": f"I don't have any {p['name']} policy documents yet, so I can't answer policy questions. "
+                            f"Ask your admin to upload them and add them to {p['name']}."}
         if answer or not p["scope"]:
             return {**base, "type": "answer", **(answer or {"text": "I don't have documents or data that answer "
                                                                      "this yet. Ask your admin to add them."})}
