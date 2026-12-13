@@ -218,6 +218,8 @@ function EncryptionPanel({ admin }) {
   const [left, setLeft] = useState(0)
   const [msg, setMsg] = useState('')
   const [shred, setShred] = useState({ workspace: '', confirm: '', password: '' })
+  const [keyPw, setKeyPw] = useState('')
+  const [keyBusy, setKeyBusy] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -254,6 +256,18 @@ function EncryptionPanel({ admin }) {
     } catch (e) { setMsg('⚠ ' + err(e)); setShred(s => ({ ...s, password: '' })) }
     load()
   }
+  const keyAction = async (what) => {
+    setMsg(''); setKeyBusy(what)
+    try {
+      const { data } = await api.post(`/privacy/keys/${what}`, { password: keyPw })
+      const failed = (data.failed || []).length ? ` ⚠ ${data.failed.length} key(s) couldn't be read and were left as they were: ${data.failed.join('; ')}` : ''
+      setMsg(what === 'migrate'
+        ? `✓ ${data.moved} key(s) moved to ${kp?.provider === 'vault' ? 'Vault' : kp?.provider}.${failed}`
+        : `✓ ${data.rewrapped} of ${data.keys} key(s) re-wrapped with the newest Vault key.${failed}`)
+    } catch (e) { setMsg('⚠ ' + err(e)) }
+    setKeyPw(''); setKeyBusy(''); load()
+  }
+  const kp = info?.key_provider
   const workspaces = Object.entries(info?.workspaces || {}).filter(([, w]) => (w.keys || []).length)
 
   return (
@@ -319,10 +333,43 @@ function EncryptionPanel({ admin }) {
 
       <div style={card}>
         <div style={label}>🔑 Encryption keys</div>
+        {kp && (
+          <div style={{ fontSize: 12, padding: '8px 10px', borderRadius: 8, marginBottom: 10,
+            background: kp.provider === 'vault' ? (kp.vault?.ok ? '#F0FDF4' : '#FEF2F2') : '#F9FAFB' }}>
+            {kp.provider === 'vault' ? (
+              kp.vault?.ok
+                ? <>🔐 <b>HashiCorp Vault</b> holds the master key: {kp.vault.address} · {kp.vault.mount}/{kp.vault.key?.name} · key
+                  version {kp.vault.key?.latest_version} · signed in with {kp.vault.auth}{kp.vault.namespace ? ` · namespace ${kp.vault.namespace}` : ''} · <b style={{ color: '#15803D' }}>✓ connected</b></>
+                : <>🔐 <b>HashiCorp Vault</b>{kp.vault?.address ? ` (${kp.vault.address})` : ''}: <b style={{ color: '#B91C1C' }}>⚠ {kp.vault?.error}</b>.
+                  New values can't be encrypted and pipelines with encrypted columns stop until this is fixed.</>
+            ) : (
+              <>🗝️ <b>Local key file</b>{kp.local_key_file ? <> at <code>{kp.local_key_file}</code></> : ' (from AIBRIDGE_MASTER_KEY)'}. Back it up:
+                without it nothing encrypted can be revealed. For production, move the master key into HashiCorp Vault
+                (<code>AIBRIDGE_KEY_PROVIDER=vault</code>, see DATA_GOVERNANCE.md).</>
+            )}
+          </div>
+        )}
         <div style={{ fontSize: 11, color: '#6B7280', marginBottom: 10 }}>
-          Each workspace has its own data key, stored only wrapped by the master key ({workspaces[0]?.[1]?.provider || 'local'} key
-          provider). Back up the master key file: without it nothing encrypted can be revealed.
+          Each workspace has its own data key, stored only wrapped (locked) by the master key.
         </div>
+        {admin && kp && (kp.to_migrate > 0 || kp.provider === 'vault') && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10, padding: '8px 10px', border: '1px dashed #D1D5DB', borderRadius: 8 }}>
+            <input style={{ ...input, width: 180 }} type="password" autoComplete="current-password" placeholder="Your password"
+              value={keyPw} onChange={e => setKeyPw(e.target.value)} />
+            {kp.to_migrate > 0 && (
+              <button style={btn('#185FA5')} disabled={!keyPw || !!keyBusy} onClick={() => keyAction('migrate')}>
+                {keyBusy === 'migrate' ? '⏳' : '↪'} Move {kp.to_migrate} key(s) to {kp.provider === 'vault' ? 'Vault' : kp.provider}
+              </button>
+            )}
+            {kp.provider === 'vault' && kp.vault?.ok && (
+              <button style={btn('#fff', '#185FA5', '1px solid #185FA5')} disabled={!keyPw || !!keyBusy} onClick={() => keyAction('rewrap')}
+                title="After rotating the key in Vault (vault write -f transit/keys/aibridge/rotate)">
+                {keyBusy === 'rewrap' ? '⏳' : '🔄'} Re-wrap with the newest Vault key
+              </button>
+            )}
+            <span style={{ fontSize: 11, color: '#6B7280' }}>Only the lock around each data key changes; encrypted values stay as they are.</span>
+          </div>
+        )}
         {workspaces.length === 0 ? <div style={{ fontSize: 12, color: '#9CA3AF' }}>No keys yet: one is created the first time a pipeline encrypts a column.</div> : (
           <table style={{ borderCollapse: 'collapse', fontSize: 12 }}>
             <thead><tr style={{ textAlign: 'left', color: '#6B7280' }}>

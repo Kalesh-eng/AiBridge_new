@@ -9,7 +9,11 @@ Design (assume an attacker gets into the database or the app):
     The master key never sits in the database or the repo:
         AIBRIDGE_KEY_PROVIDER=local (default)  key file ~/.aibridge/keys/master.key (created 0600) or
                                                 AIBRIDGE_MASTER_KEY (base64, 32 bytes)
-        aws | azure | gcp | vault               cloud key service plug (see _provider); not built yet
+        vault                                   HashiCorp Vault Transit: the master key never leaves Vault
+                                                (privacy/vault.py; VAULT_ADDR, VAULT_TOKEN or AppRole)
+        aws | azure | gcp                       cloud key services: not built yet
+    Keys wrapped by one provider keep working after switching: each wrapped key says how it was wrapped, and
+    migrate() re-wraps the local ones with the new provider.
     A stolen database dump holds only ciphertext and wrapped keys: useless without the master key.
   * Crypto-shredding: shred(workspace) deletes the workspace's data key; every value encrypted with it becomes
     permanently unreadable.
@@ -93,11 +97,21 @@ def _provider() -> str:
     return os.getenv("AIBRIDGE_KEY_PROVIDER", "local").strip().lower() or "local"
 
 
-def _wrap(workspace_id: str, dek: bytes) -> str:
+PROVIDERS = ("local", "vault")
+
+
+def _wrap(workspace_id: str, dek: bytes, provider: Optional[str] = None) -> str:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    if _provider() != "local":
-        raise CryptoError(f"key provider '{_provider()}' isn't connected yet; use AIBRIDGE_KEY_PROVIDER=local")
+    provider = provider or _provider()
+    if provider == "vault":
+        from . import vault
+        try:
+            return vault.wrap(workspace_id, dek)
+        except vault.VaultError as exc:
+            raise CryptoError(f"Vault: {exc}")
+    if provider != "local":
+        raise CryptoError(f"key provider '{provider}' isn't available; use local or vault")
     nonce = os.urandom(12)
     ct = AESGCM(_local_master()).encrypt(nonce, dek, f"aibridge-dek|{workspace_id}".encode())
     return base64.b64encode(nonce + ct).decode()
@@ -106,6 +120,12 @@ def _wrap(workspace_id: str, dek: bytes) -> str:
 def _unwrap(workspace_id: str, wrapped: str) -> bytes:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+    if wrapped.startswith("vault:v"):  # wrapped by Vault, whatever the current provider is
+        from . import vault
+        try:
+            return vault.unwrap(workspace_id, wrapped)
+        except vault.VaultError as exc:
+            raise CryptoError(f"Vault: {exc}")
     raw = base64.b64decode(wrapped)
     try:
         return AESGCM(_local_master()).decrypt(raw[:12], raw[12:], f"aibridge-dek|{workspace_id}".encode())
@@ -217,6 +237,82 @@ def shred(workspace_id: str, by: str) -> int:
     for k in [k for k in _dek_cache if k[0] == workspace_id]:
         _dek_cache.pop(k, None)
     return n
+
+
+def migrate(to: Optional[str] = None) -> Dict[str, int]:
+    """Re-wrap every live data key with the provider in use (e.g. local -> vault). Values stay as they are:
+    only the lock around each workspace's data key changes. Run once after switching AIBRIDGE_KEY_PROVIDER."""
+    to = to or _provider()
+    if to not in PROVIDERS:
+        raise CryptoError(f"unknown key provider '{to}'")
+    _ensure()
+    moved = kept = 0
+    failed: List[str] = []
+    with _store().cursor() as cur:
+        cur.execute("SELECT workspace_id, version, wrapped_key, provider FROM public.privacy_keys "
+                    "WHERE wrapped_key IS NOT NULL ORDER BY workspace_id, version")
+        rows = cur.fetchall()
+    for r in rows:
+        if r["provider"] == to:
+            kept += 1
+            continue
+        try:
+            dek = _unwrap(r["workspace_id"], r["wrapped_key"])
+        except CryptoError as exc:  # one damaged key mustn't stop the others; it stays as it was
+            failed.append(f"{r['workspace_id']} v{r['version']}: {exc}")
+            continue
+        new = _wrap(r["workspace_id"], dek, to)  # provider unreachable: stop here, nothing half-done
+        if _unwrap(r["workspace_id"], new) != dek:  # never replace a key we can't read back
+            raise CryptoError(f"re-wrapping {r['workspace_id']} v{r['version']} didn't round-trip; nothing changed")
+        with _store().cursor() as cur:
+            cur.execute("UPDATE public.privacy_keys SET wrapped_key=%s, provider=%s "
+                        "WHERE workspace_id=%s AND version=%s AND wrapped_key=%s",
+                        (new, to, r["workspace_id"], r["version"], r["wrapped_key"]))
+        moved += 1
+    return {"moved": moved, "already": kept, "failed": failed}
+
+
+def rewrap_vault() -> Dict[str, int]:
+    """After rotating the Vault key: re-wrap every data key with the newest key version, inside Vault."""
+    from . import vault
+    _ensure()
+    with _store().cursor() as cur:
+        cur.execute("SELECT workspace_id, version, wrapped_key FROM public.privacy_keys "
+                    "WHERE wrapped_key LIKE 'vault:v%%'")
+        rows = cur.fetchall()
+    n = 0
+    failed: List[str] = []
+    for r in rows:
+        try:
+            new = vault.rewrap(r["workspace_id"], r["wrapped_key"])
+        except vault.VaultError as exc:
+            if "can't reach" in str(exc) or "403" in str(exc):
+                raise CryptoError(f"Vault: {exc}")  # Vault itself is the problem: stop
+            failed.append(f"{r['workspace_id']} v{r['version']}: {exc}")  # this one key is damaged: carry on
+            continue
+        if new != r["wrapped_key"]:
+            with _store().cursor() as cur:
+                cur.execute("UPDATE public.privacy_keys SET wrapped_key=%s WHERE workspace_id=%s AND version=%s "
+                            "AND wrapped_key=%s", (new, r["workspace_id"], r["version"], r["wrapped_key"]))
+            n += 1
+    return {"rewrapped": n, "keys": len(rows), "failed": failed}
+
+
+def provider_status() -> Dict[str, object]:
+    """Which provider is in use, whether it works, and how many keys each provider still holds."""
+    _ensure()
+    with _store().cursor() as cur:
+        cur.execute("SELECT provider, COUNT(*) AS n FROM public.privacy_keys WHERE wrapped_key IS NOT NULL "
+                    "GROUP BY provider")
+        counts = {r["provider"]: int(r["n"]) for r in cur.fetchall()}
+    out: Dict[str, object] = {"provider": _provider(), "keys_by_provider": counts,
+                              "to_migrate": sum(n for p, n in counts.items() if p != _provider())}
+    if _provider() == "vault":
+        from . import vault
+        out["vault"] = vault.health()
+    else:
+        out["local_key_file"] = None if os.getenv("AIBRIDGE_MASTER_KEY") else str(_key_file())
+    return out
 
 
 def workspaces() -> List[str]:

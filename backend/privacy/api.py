@@ -221,7 +221,8 @@ async def encryption(user=Depends(get_current_user)):
     _reveal_role(user)
     ws = await asyncio.to_thread(_workspaces, user)
     return {"workspaces": {w: await asyncio.to_thread(crypto.status, w) for w in ws},
-            "reveal_roles": rv.roles(), "log_chain": await asyncio.to_thread(rv.verify_chain)}
+            "reveal_roles": rv.roles(), "log_chain": await asyncio.to_thread(rv.verify_chain),
+            "key_provider": await asyncio.to_thread(crypto.provider_status)}
 
 
 @router.post("/reveal")
@@ -262,3 +263,48 @@ async def shred_keys(body: ShredIn, user=Depends(get_current_user)):
                                      "email": str(getattr(user, "email", "")), "role": "admin",
                                      "reason": "crypto-shred", "outcome": "keys_shredded"})
     return {"shredded_keys": n}
+
+
+class PasswordIn(BaseModel):
+    password: str
+
+
+def _recheck(user: Any, password: str) -> None:
+    from auth import verify_password
+    hashed = getattr(user, "password", None)
+    if not hashed or not password or not verify_password(password, hashed):
+        raise HTTPException(401, "Password doesn't match.")
+
+
+@router.post("/keys/migrate")
+async def migrate_keys(body: PasswordIn, user=Depends(get_current_user)):
+    """Re-wrap every data key with the key provider in use, e.g. move them from the local key file to Vault."""
+    from . import crypto, reveal as rv
+    _admin(user)
+    _recheck(user, body.password)
+    try:
+        out = await asyncio.to_thread(crypto.migrate)
+    except crypto.CryptoError as exc:
+        raise HTTPException(502, str(exc))
+    await asyncio.to_thread(rv.log, {"workspace_id": "*", "user_id": str(getattr(user, "id", "")),
+                                     "email": str(getattr(user, "email", "")), "role": "admin",
+                                     "reason": f"moved {out['moved']} key(s) to {crypto._provider()}",
+                                     "outcome": "keys_migrated"})
+    return out
+
+
+@router.post("/keys/rewrap")
+async def rewrap_keys(body: PasswordIn, user=Depends(get_current_user)):
+    """After rotating the Vault key: re-wrap every data key with its newest version (inside Vault)."""
+    from . import crypto, reveal as rv
+    _admin(user)
+    _recheck(user, body.password)
+    try:
+        out = await asyncio.to_thread(crypto.rewrap_vault)
+    except crypto.CryptoError as exc:
+        raise HTTPException(502, str(exc))
+    await asyncio.to_thread(rv.log, {"workspace_id": "*", "user_id": str(getattr(user, "id", "")),
+                                     "email": str(getattr(user, "email", "")), "role": "admin",
+                                     "reason": f"re-wrapped {out['rewrapped']} key(s) with the newest Vault key",
+                                     "outcome": "keys_rewrapped"})
+    return out

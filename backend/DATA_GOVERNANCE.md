@@ -65,13 +65,79 @@ it, no encrypted value can ever be revealed. Keep a copy in a password manager o
 
 | Setting (`.env`) | Default | Meaning |
 |---|---|---|
-| `AIBRIDGE_KEY_PROVIDER` | `local` | Where the master key lives. `aws` / `azure` / `gcp` / `vault`: planned |
+| `AIBRIDGE_KEY_PROVIDER` | `local` | Where the master key lives: `local` (key file) or `vault` (HashiCorp Vault). `aws` / `azure` / `gcp`: planned |
 | `AIBRIDGE_MASTER_KEY_FILE` | `~/.aibridge/keys/master.key` | Key file location |
 | `AIBRIDGE_MASTER_KEY` | — | The key itself (base64, 32 bytes) instead of a file, e.g. from a secrets manager |
 | `REVEAL_ROLES` | `admin,compliance` | Roles that may reveal |
 | `REVEAL_LIMIT_PER_HOUR` | `20` | Reveals per user per hour |
 | `REVEAL_FAILS_PER_HOUR` | `5` | Wrong passwords before reveal locks |
 | `SECURITY_ALERT_CHAT_ID` | — | Telegram chat that gets an alert on every reveal or refusal |
+
+### Vault: master key in HashiCorp Vault (`AIBRIDGE_KEY_PROVIDER=vault`)
+
+The master key never leaves Vault. AIBridge asks Vault's **Transit** engine to lock (wrap) and unlock (unwrap)
+each workspace's data key; Vault keeps the key, its versions and rotation, and audits every unwrap. A stolen
+database, backup or Mac holds nothing that can unlock a data key. Code: `privacy/vault.py` (plain HTTPS, no
+extra package). The Transit key must be **derived** (one key per workspace) and **not exportable**;
+AIBridge refuses anything weaker.
+
+**1. Run Vault.** ⚠ `vault server -dev` keeps everything in memory: a restart loses the master key and every
+encrypted value with it. Use it only to try things out, never with keys you've moved. A persistent single
+server on the Mac:
+```bash
+brew tap hashicorp/tap && brew install hashicorp/tap/vault
+mkdir -p ~/.aibridge/vault-data
+cat > ~/.aibridge/vault.hcl <<'HCL'
+storage "file" { path = "/Users/<you>/.aibridge/vault-data" }
+listener "tcp" { address = "127.0.0.1:8200"  tls_disable = 1 }
+ui = true
+HCL
+vault server -config ~/.aibridge/vault.hcl          # keep running (or a launchd job)
+export VAULT_ADDR=http://127.0.0.1:8200
+vault operator init -key-shares=1 -key-threshold=1  # ONCE: save the unseal key and root token offline
+vault operator unseal <unseal key>                  # after every Vault restart
+```
+On a server or for clients use HTTPS (`VAULT_CACERT` for a private CA) or HCP Vault (`VAULT_NAMESPACE`).
+`http://` is accepted only for localhost.
+
+**2. Transit key and a least-privilege identity for AIBridge** (with the root token):
+```bash
+export VAULT_TOKEN=<root token>
+vault secrets enable transit
+vault write -f transit/keys/aibridge derived=true
+vault policy write aibridge - <<'POL'
+path "transit/encrypt/aibridge" { capabilities = ["update"] }
+path "transit/decrypt/aibridge" { capabilities = ["update"] }
+path "transit/rewrap/aibridge"  { capabilities = ["update"] }
+path "transit/keys/aibridge"    { capabilities = ["read"] }
+POL
+vault auth enable approle
+vault write auth/approle/role/aibridge token_policies=aibridge token_ttl=1h token_max_ttl=24h
+vault read -field=role_id auth/approle/role/aibridge/role-id
+vault write -f -field=secret_id auth/approle/role/aibridge/secret-id
+```
+AIBridge can then encrypt and decrypt data keys, but can't read, export, rotate or delete the master key.
+
+**3. Point AIBridge at it** (`backend/.env`), restart the backend:
+```
+AIBRIDGE_KEY_PROVIDER=vault
+VAULT_ADDR=http://127.0.0.1:8200
+VAULT_ROLE_ID=<role id>
+VAULT_SECRET_ID=<secret id>          # or VAULT_TOKEN=<token with the aibridge policy>
+```
+Data Governance → Privacy → Encryption keys shows "🔐 HashiCorp Vault … ✓ connected".
+
+**4. Move existing keys** made with the local key file: **↪ Move N key(s) to Vault** (admin + password) on the
+same card. Each key is unlocked with the file, locked by Vault and read back before it's replaced; a key that
+can't be read is reported and left alone. Once it shows nothing left to move, keep one offline copy of
+`~/.aibridge/keys/master.key` for a while, then delete it.
+
+**Rotation:** `vault write -f transit/keys/aibridge/rotate`, then **🔄 Re-wrap with the newest Vault key**.
+Old versions keep working until you raise `min_decryption_version` in Vault.
+
+**If Vault is down or sealed:** data keys already in memory keep working for up to `AIBRIDGE_KEY_CACHE_SECONDS`
+(300); after that, pipelines with encrypted columns and reveals stop with a clear error (never a fallback to
+raw data). Unseal Vault and they carry on.
 
 Give someone the compliance role: `POST /privacy/roles {"email": "...", "role": "compliance"}`.
 
