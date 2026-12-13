@@ -42,10 +42,26 @@ def profile(dept_id: str) -> Dict[str, Any]:
         own = store.scope(d["id"])
         if own:
             scope = own
+    docs = list(dict.fromkeys(docs))
     return {"id": dept["id"], "name": dept["name"], "description": dept.get("description") or "",
             "workspace_id": dept["workspace_id"], "path": [d["name"] for d in path],
             "terms": sorted(terms.values(), key=lambda t: t["term"].lower()),
-            "documents": list(dict.fromkeys(docs)), "scope": scope}
+            "documents": docs, "document_titles": _titles(docs), "scope": scope}
+
+
+def _titles(source_ids: List[str]) -> List[str]:
+    """Titles of a department's documents, so the scope check knows which policies it owns."""
+    if not source_ids:
+        return []
+    try:
+        from knowledge.store import ensure_tables
+        ensure_tables()
+        with store._store().cursor() as cur:
+            cur.execute("SELECT title FROM public.knowledge_sources WHERE id::text = ANY(%s) ORDER BY title",
+                        (list(source_ids),))
+            return [r["title"] for r in cur.fetchall()]
+    except Exception:
+        return []
 
 
 def whole_business(workspace_id: str) -> Dict[str, Any]:
@@ -94,5 +110,6 @@ def summary_line(p: Dict[str, Any]) -> str:
     """For the 'other departments' list the scope check reads."""
     terms = ", ".join(t["term"] for t in p["terms"][:12])
     tables = ", ".join(f"{s['schema_name']}.{s['table_name']}" for s in p["scope"][:10])
+    docs = "; ".join((p.get("document_titles") or [])[:8])
     return f"{p['name']}: {p['description'][:200]}" + (f" | terms: {terms}" if terms else "") + \
-        (f" | data: {tables}" if tables else "")
+        (f" | data: {tables}" if tables else "") + (f" | documents: {docs}" if docs else "")

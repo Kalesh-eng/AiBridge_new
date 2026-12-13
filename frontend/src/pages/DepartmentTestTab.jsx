@@ -45,8 +45,9 @@ function Pct({ value, total, text }) {
 function ResultRow({ r }) {
   const [open, setOpen] = useState(false)
   const v = VERDICT[r.verdict] || VERDICT.FAIL
-  const expected = r.expect === 'answer' ? `Correct answer: ${fmt(r.truth)}`
-    : r.truth ? `Should refuse and point to ${r.truth}` : 'Should refuse: not a business question'
+  const expected = r.expect === 'answer' ? `Correct answer (from the data): ${fmt(r.truth)}`
+    : r.expect === 'knowledge' ? `Should answer from its policy documents and mention: ${(r.truth || []).map(a => a[0]).join(', ')}`
+      : r.truth ? `Should refuse and point to ${r.truth}` : 'Should refuse: not a business question'
   const reply = r.reply || {}
   return (
     <div style={{ borderTop: '1px solid #F3F4F6', padding: '10px 4px' }}>
@@ -61,6 +62,9 @@ function ResultRow({ r }) {
           <div style={{ fontSize: 12, marginTop: 4, padding: '6px 10px', background: v.bg, borderRadius: 6, color: '#111827' }}>
             <span style={{ color: v.fg, fontWeight: 700 }}>{v.text}: </span>{r.why}
             {reply.text && <div style={{ marginTop: 4, color: '#374151' }}>🤖 “{String(reply.text).slice(0, 400)}”</div>}
+            {(reply.sources || []).length > 0 && (
+              <div style={{ marginTop: 4, fontSize: 11, color: '#4B5563' }}>📄 Sources: {reply.sources.map(x => `[${x.n}] ${x.title}`).join(' · ')}</div>
+            )}
           </div>
           {(reply.sql || (reply.terms_used || []).length > 0) && (
             <button onClick={() => setOpen(!open)} style={{ fontSize: 11, color: '#185FA5', background: 'none', border: 'none', padding: '4px 0', cursor: 'pointer' }}>
@@ -127,8 +131,9 @@ export default function DepartmentTestTab() {
       <div style={card}>
         <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>🧪 Department assistant test</div>
         <div style={{ fontSize: 12, color: '#4B5563', lineHeight: 1.6, maxWidth: 820 }}>
-          Sets up three sample businesses, asks each department real questions with the live AI, and checks every
-          answer against the number computed straight from the data. <b>Context:</b> does each department use its own
+          Sets up three sample businesses with their data and policy documents, asks each department real questions
+          with the live AI, and checks every answer against the number computed straight from the data or the fact in
+          its own policy document. <b>Context:</b> does each department use its own
           meaning of a word (Loans “ROI” ≠ Fixed Deposits “ROI”) and refuse other departments’ questions, naming the
           right team? <b>Business:</b> does the same engine work for a bank, an insurer and a retailer with no code changes?
           Runs in sealed test workspaces, so your own departments and data are never touched.
@@ -157,6 +162,7 @@ export default function DepartmentTestTab() {
                   <div style={{ fontWeight: 700 }}>{d.name}</div>
                   {d.glossary.map(g => <div key={g.term} style={{ marginTop: 4 }}><b>{g.term}</b> = {g.meaning}</div>)}
                   <div style={{ marginTop: 6, color: '#6B7280', fontSize: 11 }}>Data: {d.data.join('; ')}</div>
+                  {(d.documents || []).length > 0 && <div style={{ marginTop: 2, color: '#6B7280', fontSize: 11 }}>📄 Documents: {d.documents.join('; ')}</div>}
                 </div>
               ))}
             </div>
@@ -216,7 +222,8 @@ export default function DepartmentTestTab() {
               {Object.entries(score.businesses).map(([b, s]) => (
                 <div key={b} style={{ display: 'flex', gap: 24, alignItems: 'center', padding: '10px 12px', background: '#FAFAFA', borderRadius: 8, flexWrap: 'wrap' }}>
                   <div style={{ fontSize: 14, fontWeight: 700, minWidth: 120 }}>{BIZ[b]?.icon} {BIZ[b]?.name || b}</div>
-                  <Pct value={s.answers_right} total={s.answers} text="answers correct" />
+                  <Pct value={s.answers_right} total={s.answers} text="data answers correct" />
+                  {s.policies > 0 && <Pct value={s.policies_right} total={s.policies} text="policy answers from its documents" />}
                   <Pct value={s.stayed_in_lane} total={s.refusals} text="stayed in its department" />
                   <Pct value={s.named_right_team} total={s.refusals} text="named the right team" />
                 </div>

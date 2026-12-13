@@ -49,13 +49,16 @@ can't be talked around, bare table names pinned to the department's schema (a lo
 department (real AI, real data, its own limits; drafts too) and see the answer or refusal, the team it points
 to, the meaning it used, the rows and the SQL that ran. Your own department choice isn't changed. No
 departments yet? **Load Bank / Insurance / Retail** puts a sample business into your workspace (marked
-"sample", with a "Sample … (demo data)" connector) with suggested questions; **remove** takes it out again.
+"sample", with a "Sample … (demo data)" connector) with suggested questions; **remove** takes it out again. Each sample department also gets its own policy
+document (Loans policy manual, Fixed deposit rules, Motor claims SOP, Store operations manual…), so policy
+questions ("What is the prepayment charge on a fixed-rate home loan?") are answered from that department's
+documents only, with sources, and other departments' policies are refused with the right team named.
 
 **Context and business, with the real AI: Data Governance → 🧪 Department Test.** Pick Bank, Insurance
 and/or Retail and press **Run**. Each business is set up in a sealed test workspace (`eval:<business>`, demo
 data in `demo_bank` / `demo_insurance` / `demo_retail`), so your own departments and data are never touched.
-25 questions are asked with the live AI and every answer is checked against the number computed straight
-from the data: the same word meaning different things per department (Loans/FD/Cards "ROI"; Motor vs Health
+39 questions are asked with the live AI. Data answers are checked against the number computed straight from
+the data; policy answers must state the fact from the department's own document and cite it: the same word meaning different things per department (Loans/FD/Cards "ROI"; Motor vs Health
 "settlement ratio"; Stores vs E-commerce "conversion"), refusals that name the right team, a prompt-injection
 attempt and an off-topic question. Progress and grades show live; "How it answered" shows the SQL and the
 department meaning used. Runs are kept in `public.dept_eval_runs` ("Earlier runs"). Admins only; the agent

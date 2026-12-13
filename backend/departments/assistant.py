@@ -32,7 +32,9 @@ Rules:
 - in_scope is true only when the question is about this department's work, its data (DATA) or its documents.
 - A term that means different things in different departments ALWAYS takes THIS department's meaning.
 - If the question is mainly about something another department owns, in_scope is false and belongs_to names it.
-- "kind" is "data" when answering needs numbers from DATA, "knowledge" for policies, rules, processes or definitions.
+- "kind" is "data" when answering needs numbers from DATA, "knowledge" for policies, rules, limits, fees, charges,
+  deadlines, eligibility, processes or definitions (answered from this department's DOCUMENTS).
+- A policy or rule question belongs to the department whose DOCUMENTS cover it.
 - Greetings or questions about the assistant itself are in_scope with kind "knowledge"."""
 
 WHOLE_SYSTEM = """You prepare a question for the assistant that sees the WHOLE business (every department).
@@ -138,6 +140,7 @@ async def check(p: Dict[str, Any], others: List[Dict[str, Any]], question: str) 
     prompt = (f"THIS DEPARTMENT: {' > '.join(p['path'])}\n{p['description']}\n\n"
               f"GLOSSARY (this department's meanings):\n{prof.glossary_text(p) or '(none)'}\n\n"
               f"DATA:\n{_scope_text(p)}\n\n"
+              f"DOCUMENTS:\n" + ("\n".join(f"- {t}" for t in p.get("document_titles") or []) or "(none)") + "\n\n"
               f"OTHER DEPARTMENTS:\n" + ("\n".join("- " + prof.summary_line(o) for o in others) or "(none)") +
               f"\n\nQUESTION: {question}")
     reply = await _llm_json(CHECK_SYSTEM, prompt, "dept_check")
@@ -193,7 +196,12 @@ async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str]
             return {**base, "type": "answer", **(answer or {"text": "I don't have documents or data that answer "
                                                                      "this yet. Ask your admin to add them."})}
 
-    return {**base, **await data_answer(workspace_id, p, rewritten, question, key, role, timeout_s)}
+    answer = await data_answer(workspace_id, p, rewritten, question, key, role, timeout_s)
+    if answer.get("type") == "error" and p.get("documents") and verdict.get("kind") != "knowledge":
+        from_docs = await knowledge_answer(p, rewritten)  # read as data, but the documents may answer it
+        if from_docs:
+            return {**base, "type": "answer", **from_docs}
+    return {**base, **answer}
 
 
 async def knowledge_answer(p: Dict[str, Any], question: str) -> Optional[Dict[str, Any]]:

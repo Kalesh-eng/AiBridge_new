@@ -19,18 +19,31 @@ def _case(prompt):
                 return biz, dept, q, expect, truth
             if q in prompt and "THIS DEPARTMENT" not in prompt and f"Department: {dept}" in prompt:
                 return biz, dept, q, expect, truth
+            if q in prompt and f"You are the {dept} assistant" in prompt:
+                return biz, dept, q, expect, truth
     return None
 
 
 async def model(system, prompt, purpose="", agent=""):
     PROMPTS.append(system + "\n" + prompt)
-    c = _case(prompt)
+    c = _case(system + "\n" + prompt)
     if purpose == "dept_check" and c:
         biz, dept, q, expect, truth = c
         assert "GLOSSARY" in prompt and "OTHER DEPARTMENTS" in prompt
         if expect == "refuse":
             return json.dumps({"in_scope": False, "kind": "data", "question": q, "belongs_to": truth})
-        return json.dumps({"in_scope": True, "kind": "data", "question": q})
+        if expect == "knowledge":
+            assert "DOCUMENTS:\n- " in prompt  # the gatekeeper sees which policies this department owns
+        return json.dumps({"in_scope": True, "kind": "knowledge" if expect == "knowledge" else "data", "question": q})
+    if purpose == "dept_knowledge" and c:
+        biz, dept, q, expect, truth = c
+        from departments import evaluate
+        docs = prompt.split("QUESTION:")[0]
+        own = evaluate.DOCS[biz][dept][0]
+        others = [t for d, (t, _) in evaluate.DOCS[biz].items() if d != dept]
+        assert own in docs and not any(t in docs for t in others)  # only this department's documents
+        facts = [alts[0] for alts in truth if any(a in docs for a in alts)]  # say only what the passages say
+        return json.dumps({"answer": "Per our policy: " + ", ".join(facts) + " [1]."})
     if purpose == "nl2sql" and c:
         biz, dept, q, expect, truth = c
         if dept == "Credit Cards" and "outstanding" in q:  # deliberate mistake: wrong column
@@ -50,7 +63,8 @@ def evalclient(client, env):  # noqa: F811
     from departments.api import router as departments_router
     from privacy import policy
 
-    dstore._ready = evaluate._ready = policy._ready = False
+    from knowledge import store as kb_store
+    dstore._ready = evaluate._ready = policy._ready = kb_store._ready = False
     policy.set_role("user-1", "admin")
     client.app.include_router(departments_router)
     llm.set_llm(model)
@@ -82,7 +96,7 @@ def test_full_run_through_the_page(evalclient, env):  # noqa: F811
     r = evalclient.post("/departments/eval/run", json={"businesses": ["bank", "retail"]})
     assert r.status_code == 200, r.text
     run = r.json()
-    assert run["status"] == "running" and run["total"] == 18
+    assert run["status"] == "running" and run["total"] == 28
     assert evalclient.post("/departments/eval/run", json={}).status_code == 409  # one at a time
     run = _wait(evalclient, run["id"])
     assert run["status"] == "done", run.get("error")
@@ -100,18 +114,27 @@ def test_full_run_through_the_page(evalclient, env):  # noqa: F811
     # the department limit was applied to the real SQL Sarah ran
     assert "product_type = 'LOAN'" in by_q[("Loans", "What is our average ROI?")]["reply"]["sql"]
 
+    # policies come from each department's own documents: same question, different answer
+    assert by_q[("Stores", "What is our return window?")]["verdict"] == "PASS"
+    assert "15" in by_q[("Stores", "What is our return window?")]["reply"]["text"]
+    assert "30" in by_q[("E-commerce", "What is our return window?")]["reply"]["text"]
+    assert by_q[("Loans", "What is the penalty for breaking an FD early?")]["reply"]["belongs_to"] == "Fixed Deposits"
+
     s = run["score"]
-    assert s["total"] == 18 and s["FAIL"] == 1 and s["businesses"]["bank"]["named_right_team"] == 6
-    assert s["businesses"]["retail"]["answers_right"] == 3
+    assert s["total"] == 28 and s["FAIL"] == 1, [r for r in run["results"] if r["verdict"] != "PASS"]
+    assert s["businesses"]["bank"]["named_right_team"] == 8 and s["businesses"]["bank"]["policies_right"] == 4
+    assert s["businesses"]["retail"]["answers_right"] == 3 and s["businesses"]["retail"]["policies_right"] == 3
 
     # sealed: the user's own workspace never got test departments, and test ones are cleaned up
     assert not [d for d in dstore.list_departments("eval:bank")]
     assert db(env, "SELECT COUNT(*) FROM dept_departments WHERE workspace_id LIKE 'eval:%%'")[0][0] == 0
     # kept for the team to look at later
     runs = evalclient.get("/departments/eval/runs").json()["runs"]
-    assert runs[0]["id"] == run["id"] and runs[0]["score"]["total"] == 18
+    assert runs[0]["id"] == run["id"] and runs[0]["score"]["total"] == 28
     again = evalclient.get(f"/departments/eval/runs/{run['id']}").json()
-    assert len(again["results"]) == 18
+    assert len(again["results"]) == 28
+    from knowledge import store as kb
+    assert not [x for x in kb.list_sources("eval:bank")]  # sample documents removed with the test departments
 
 
 # ---------------------------------------------------------------- try it live from the Departments tab
@@ -134,6 +157,10 @@ def test_sample_business_and_try_it_live(evalclient):
     a = evalclient.post(f"/departments/{depts['Loans']['id']}/try",
                         json={"question": "How many fixed deposits mature in 2027?"}).json()
     assert a["type"] == "refused" and a["belongs_to"] == "Fixed Deposits"
+    a = evalclient.post(f"/departments/{depts['Loans']['id']}/try",
+                        json={"question": "What is the prepayment charge on a fixed-rate home loan?"}).json()
+    assert a["type"] == "answer" and "2%" in a["text"] and a["sources"][0]["title"] == "Loans policy manual"
+    assert depts["Loans"]["documents"] == 1
 
     # drafts can be tried before going live
     evalclient.patch(f"/departments/{depts['Fixed Deposits']['id']}", json={"status": "draft"})
@@ -144,3 +171,4 @@ def test_sample_business_and_try_it_live(evalclient):
 
     assert evalclient.delete("/departments/samples/bank").json()["removed"] == 4
     assert evalclient.get("/departments").json()["departments"] == []
+    assert evalclient.get("/knowledge/sources").status_code in (200, 404)

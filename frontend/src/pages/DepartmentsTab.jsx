@@ -71,6 +71,9 @@ function Answer({ a }) {
           <span style={{ marginLeft: 'auto', fontSize: 11, color: '#9CA3AF' }}>{a.seconds}s</span>
         </div>
         <div style={{ whiteSpace: 'pre-wrap', color: '#111827' }}>🤖 {a.text || '(no text)'}</div>
+        {(a.sources || []).length > 0 && (
+          <div style={{ marginTop: 6, fontSize: 11, color: '#4B5563' }}>📄 From its documents: {a.sources.map(x => `[${x.n}] ${x.title}`).join(' · ')}</div>
+        )}
         {rows.length > 0 && cols.length > 0 && (
           <div style={{ overflowX: 'auto', marginTop: 8 }}>
             <table style={{ borderCollapse: 'collapse', fontSize: 11, background: '#fff' }}>
@@ -139,10 +142,11 @@ function TryIt({ dept, suggestions, engineRunning }) {
       </div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
         {ideas.map(s => (
-          <button key={s.question} disabled={!!busy} onClick={() => ask(s.question)} title={s.expect === 'refuse' ? `Should refuse${s.points_to ? ' and point to ' + s.points_to : ''}` : 'Should answer'}
+          <button key={s.question} disabled={!!busy} onClick={() => ask(s.question)}
+            title={s.expect === 'refuse' ? `Should refuse${s.points_to ? ' and point to ' + s.points_to : ''}` : s.expect === 'knowledge' ? 'Should answer from its policy documents' : 'Should answer from its data'}
             style={{ fontSize: 11, padding: '4px 10px', borderRadius: 12, cursor: busy ? 'default' : 'pointer', border: '1px solid #E5E7EB',
-              background: s.expect === 'refuse' ? '#FFFBEB' : '#F0F9FF', color: '#374151' }}>
-            {s.expect === 'refuse' ? '🚫 ' : '💡 '}{s.question}
+              background: s.expect === 'refuse' ? '#FFFBEB' : s.expect === 'knowledge' ? '#F5F3FF' : '#F0F9FF', color: '#374151' }}>
+            {s.expect === 'refuse' ? '🚫 ' : s.expect === 'knowledge' ? '📄 ' : '💡 '}{s.question}
           </button>
         ))}
       </div>

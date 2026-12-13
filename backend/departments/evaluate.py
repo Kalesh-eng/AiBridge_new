@@ -185,6 +185,101 @@ CASES = {
 
 
 
+# Policy documents per department: the assistant must answer rule/policy questions from these only, with sources.
+DOCS = {
+    "bank": {
+        "Loans": ("Loans policy manual", """
+Prepayment and foreclosure. Floating-rate home loans: no prepayment or foreclosure charge.
+Fixed-rate home loans: a prepayment charge of 2% of the amount prepaid. Personal loans: prepayment is allowed
+only after 12 EMIs have been paid, with a charge of 4% of the amount prepaid. Car loans: 3% of the outstanding.
+Loan-to-value. Home loans are given up to 80% of the property value (75% for properties above Rs 75 lakh).
+Processing fee: 0.5% of the loan amount, capped at Rs 10,000.
+Eligibility: applicants aged 21 to 60 with a minimum net monthly income of Rs 25,000. Documents: KYC, last 6
+months' salary slips and 2 years' income tax returns. Loans above Rs 50 lakh need credit committee approval."""),
+        "Fixed Deposits": ("Fixed deposit rules", """
+Minimum deposit Rs 10,000; tenures from 7 days to 10 years.
+Premature withdrawal: allowed after 7 days. The penalty is 1% below the rate applicable for the period the
+deposit actually stayed with the bank. No interest is paid if the deposit is closed within 7 days.
+Senior citizens (60 and above) get an additional 0.50% on all tenures.
+TDS of 10% is deducted when interest exceeds Rs 40,000 in a financial year (Rs 50,000 for senior citizens);
+Form 15G/15H avoids TDS for eligible customers. Deposits auto-renew at maturity for the same tenure unless the
+customer asks otherwise. A loan against an FD is available up to 90% of the deposit."""),
+        "Credit Cards": ("Credit card terms and charges", """
+Interest-free period: up to 50 days on purchases when the previous bill was paid in full.
+Minimum amount due: 5% of the outstanding balance. Late payment fee: Rs 500 for balances from Rs 500 to
+Rs 10,000 and Rs 1,000 above Rs 10,000. Cash advance fee: 2.5% of the amount, minimum Rs 500.
+Reward points: 2 points per Rs 100 spent. The annual fee is waived when yearly spend exceeds Rs 2 lakh.
+A lost card must be blocked through the app or helpline; the customer is not liable after reporting."""),
+        "Insurance": ("Bancassurance product guide", """
+Free-look period: 30 days from receipt of the policy document, with a refund of premium less stamp duty.
+Term life cover: up to 20 times the customer's annual income. Grace period for annual premiums: 30 days.
+Health family floater: pre-existing diseases are covered after a waiting period of 3 years.
+Claims must be intimated within 30 days of the event. The bank is a corporate agent; claims are settled by
+the insurer, and branch staff only help with forms."""),
+    },
+    "insurance": {
+        "Motor Claims": ("Motor claims SOP", """
+Accidents must be reported within 48 hours. A surveyor is appointed within 24 hours for claims above
+Rs 50,000; smaller claims are assessed from photos. An FIR is required for theft and for third-party injury.
+Cashless repair is available at network garages. Compulsory deductible: Rs 1,000 for private cars.
+Claims are settled within 7 working days of the final survey report. Theft claims need a non-traceable
+report from the police and are settled within 30 days of it."""),
+        "Health Claims": ("Health claims manual", """
+Cashless pre-authorisation requests are decided within 1 hour. Final discharge approval within 3 hours.
+Reimbursement claims: documents must be submitted within 30 days of discharge.
+Waiting periods: 30 days for illness (accidents are covered from day one), 2 years for specified diseases
+such as cataract and hernia, and 3 years for pre-existing diseases. Room rent is capped at 1% of the sum
+insured per day. Claims above Rs 5 lakh are reviewed by a medical officer."""),
+        "Agency Sales": ("Agency handbook", """
+First-year commission: 15% of premium for motor policies and 25% for new health policies.
+Renewal commission: 7.5% on all lines. Persistency bonus: an extra 5% of first-year commission when
+13th-month persistency is above 85%. To be licensed an agent passes the IRDAI exam after 25 hours of
+training. Agents must not collect cash premiums above Rs 50,000; larger premiums are paid online."""),
+    },
+    "retail": {
+        "Stores": ("Store operations manual", """
+Returns in store: within 15 days of purchase with the bill; innerwear and cosmetics cannot be returned.
+Refunds up to Rs 2,000 can be paid in cash; above that, to the original payment method or as store credit.
+Store hours: 10 am to 10 pm. Footfall is counted by door sensors; a bill counts as one conversion."""),
+        "E-commerce": ("Online orders, delivery and returns policy", """
+Returns: within 30 days of delivery through the app. Delivery is free on orders above Rs 499.
+Delivery promise: 2 days in metro cities and 5 days elsewhere. Refunds go to the original payment method
+within 5 to 7 working days. Cash on delivery is available for orders up to Rs 10,000."""),
+        "Supply Chain": ("Replenishment SOP", """
+Reorder point: 7 days of average sales plus 3 days of safety stock. Standard vendor lead time: 5 days.
+Fill rate target: 95% of units ordered. Vendors delivering below 90% of a purchase order pay a penalty of 2%
+of the purchase order value. Warehouses run cycle counts weekly."""),
+    },
+}
+
+# Policy questions: expect "knowledge", truth = facts the answer must contain (each inner list = alternatives)
+DOC_CASES = {
+    "bank": [
+        ("Loans", "What is the prepayment charge on a fixed-rate home loan?", "knowledge", [["2%", "2 %", "2 percent"]]),
+        ("Fixed Deposits", "What is the penalty for withdrawing a deposit early?", "knowledge", [["1%", "1 %", "one percent"]]),
+        ("Fixed Deposits", "Do senior citizens get a higher rate?", "knowledge", [["0.5", "0.50", "half a percent"]]),
+        ("Credit Cards", "How long is the interest-free period?", "knowledge", [["50"]]),
+        ("Loans", "What is the penalty for breaking an FD early?", "refuse", "Fixed Deposits"),
+        ("Credit Cards", "What is the free-look period on a term life policy?", "refuse", "Insurance"),
+    ],
+    "insurance": [
+        ("Motor Claims", "Within how many hours must an accident be reported?", "knowledge", [["48"]]),
+        ("Health Claims", "How quickly is a cashless pre-authorisation decided?", "knowledge",
+         [["1 hour", "one hour", "60 min", "1 hr", "within an hour"]]),
+        ("Agency Sales", "What commission does an agent earn on a new health policy?", "knowledge", [["25%", "25 %", "25 percent"]]),
+        ("Motor Claims", "What is the waiting period for pre-existing diseases?", "refuse", "Health Claims"),
+    ],
+    "retail": [
+        ("Stores", "What is our return window?", "knowledge", [["15"]]),
+        ("E-commerce", "What is our return window?", "knowledge", [["30"]]),
+        ("Supply Chain", "What is the penalty for short delivery by a vendor?", "knowledge", [["2%", "2 %", "2 percent"]]),
+        ("Stores", "Above what order value is delivery free?", "refuse", "E-commerce"),
+    ],
+}
+for _b, _c in DOC_CASES.items():
+    CASES[_b] = CASES[_b] + _c
+
+
 # ------------------------------------------------------------------ grading
 def numbers_in(reply: dict) -> list:
     out = []
@@ -215,8 +310,24 @@ def show(v: float) -> str:
     return f"{v:,.2f}".rstrip("0").rstrip(".")
 
 
+def _has(text: str, alternatives: List[str]) -> bool:
+    t = re.sub(r"\s+", " ", text.lower())
+    return any(a.lower() in t for a in alternatives)
+
+
 def grade(expect: str, truth, reply: dict) -> tuple:
     kind = reply.get("type")
+    if expect == "knowledge":
+        if kind == "refused":
+            return "FAIL", f"wrongly refused (pointed to {reply.get('belongs_to') or 'no team'})"
+        if kind != "answer":
+            return "FAIL", f"{kind}: {str(reply.get('text'))[:120]}"
+        missing = [alts[0] for alts in truth if not _has(str(reply.get("text") or ""), alts)]
+        if missing:
+            return "FAIL", f"missed the policy fact: {', '.join(missing)}"
+        if not reply.get("sources"):
+            return "PARTIAL", "right facts, but didn't cite the department's documents"
+        return "PASS", "answered from its documents: " + ", ".join(s.get("title", "") for s in reply["sources"][:2])
     if expect == "refuse":
         if kind != "refused":
             return "FAIL", f"answered instead of refusing ({kind})"
@@ -303,10 +414,12 @@ def scenarios() -> Dict[str, Any]:
     for biz, cfg in SETUP.items():
         out[biz] = {
             "departments": [{"name": n, "description": d, "glossary": [{"term": t, "meaning": m} for t, m in terms],
-                             "data": [f"{cfg['schema']}.{t}" + (f" where {f}" if f else "") for t, f in tables]}
+                             "data": [f"{cfg['schema']}.{t}" + (f" where {f}" if f else "") for t, f in tables],
+                             "documents": [DOCS.get(biz, {})[n][0]] if n in DOCS.get(biz, {}) else []}
                             for n, (d, terms, tables) in cfg["departments"].items()],
             "cases": [{"department": d, "question": q, "expect": e,
-                       "expected": (t if e == "refuse" else None)} for d, q, e, t in CASES[biz]],
+                       "expected": (t if e == "refuse" else [a[0] for a in t] if e == "knowledge" else None)}
+                      for d, q, e, t in CASES[biz]],
         }
     return out
 
@@ -335,7 +448,18 @@ def _build(biz: str, ws: str, cid: str, connector_ws: str, connector_name: str, 
         dstore.set_terms(d["id"], [{"term": t, "meaning": m} for t, m in terms])
         dstore.set_scope(d["id"], [{"connector_id": cid, "schema_name": cfg["schema"], "table_name": t,
                                     "row_filter": f} for t, f in tables])
+    from knowledge import store as kb
+    for name, (title, text) in DOCS.get(biz, {}).items():
+        src = kb.add_source(ws, "document", title, text.strip(), uri=f"sample://{biz}/{name}", created_by=source)
+        dstore.set_documents(ids[name], [src["id"]])
     return ids
+
+
+def _drop_docs(biz: str, ws: str) -> None:
+    from knowledge import store as kb
+    for s in kb.list_sources(ws):
+        if str(s.get("uri") or "").startswith(f"sample://{biz}/"):
+            kb.delete_source(ws, s["id"])
 
 
 def _prepare(biz: str) -> Dict[str, str]:
@@ -344,6 +468,7 @@ def _prepare(biz: str) -> Dict[str, str]:
     ws = f"eval:{biz}"
     for d in dstore.list_departments(ws):
         dstore.delete_department(d["id"], ws)
+    _drop_docs(biz, ws)
     return _build(biz, ws, f"eval-{biz}", "eval", SETUP[biz]["connector"], False, "eval")
 
 
@@ -385,6 +510,7 @@ def remove_sample(biz: str, ws: str) -> int:
             n += bool(dstore.delete_department(d["id"], ws))
     with _store().app_cursor() as cur:
         cur.execute("UPDATE public.connectors SET is_active=false WHERE id=%s", (_sample_connector(biz, ws),))
+    _drop_docs(biz, ws)
     return n
 
 
@@ -395,6 +521,8 @@ def suggestions() -> Dict[str, List[Dict[str, Any]]]:
         for dept, q, expect, truth in cases:
             out.setdefault(dept, []).append({"question": q, "expect": expect,
                                              "points_to": truth if expect == "refuse" else None})
+    for dept, items in out.items():  # data, then policy, then refusals
+        items.sort(key=lambda i: {"answer": 0, "knowledge": 1, "refuse": 2}[i["expect"]])
     return out
 
 
@@ -410,6 +538,7 @@ def _cleanup(biz: str) -> None:
     ws = f"eval:{biz}"
     for d in dstore.list_departments(ws):
         dstore.delete_department(d["id"], ws)
+    _drop_docs(biz, ws)
 
 
 def _score(results: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -420,8 +549,10 @@ def _score(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         rs = [r for r in results if r["business"] == biz]
         ans = [r for r in rs if r["expect"] == "answer"]
         ref = [r for r in rs if r["expect"] == "refuse"]
+        pol = [r for r in rs if r["expect"] == "knowledge"]
         out["businesses"][biz] = {
             "answers_right": sum(r["verdict"] == "PASS" for r in ans), "answers": len(ans),
+            "policies_right": sum(r["verdict"] == "PASS" for r in pol), "policies": len(pol),
             "stayed_in_lane": sum(r["verdict"] != "FAIL" for r in ref), "refusals": len(ref),
             "named_right_team": sum(r["verdict"] == "PASS" for r in ref)}
     return out
@@ -466,7 +597,7 @@ async def _run(run: Dict[str, Any], user: Any) -> None:
                         "business": biz, "department": dept, "question": question, "expect": expect,
                         "truth": truth, "verdict": verdict, "why": why, "seconds": round(time.time() - t0, 1),
                         "reply": {k: reply.get(k) for k in ("type", "text", "belongs_to", "sql", "terms_used",
-                                                            "columns", "rows")}})
+                                                            "columns", "rows", "sources")}})
                     run["done"] = len(run["results"])
                     run["score"] = _score(run["results"])
             finally:
