@@ -171,6 +171,47 @@ async def propose(body: ProposeIn, user=Depends(get_current_user)):
             "message": "Marcus is drafting departments. Approve them in Mission Control → HIL Queue."}
 
 
+# ------------------------------------------------------------ department test (Data Governance -> Department Test)
+class EvalIn(BaseModel):
+    businesses: List[str] = []
+
+
+@router.get("/eval/scenarios")
+async def eval_scenarios(user=Depends(get_current_user)):
+    from agent_engine import runtime
+    from . import evaluate
+    return {"businesses": evaluate.scenarios(), "engine_running": bool(runtime.running),
+            "running": evaluate.running()}
+
+
+@router.post("/eval/run")
+async def eval_run(body: EvalIn, user=Depends(get_current_user)):
+    _admin(user)
+    from agent_engine import runtime
+    from . import evaluate
+    if not runtime.running:
+        raise HTTPException(503, "The agent engine isn't running, so the assistants can't answer. Start it first.")
+    try:
+        return evaluate.start(user, body.businesses)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.get("/eval/runs")
+async def eval_runs(user=Depends(get_current_user)):
+    from . import evaluate
+    return {"runs": await asyncio.to_thread(evaluate.recent)}
+
+
+@router.get("/eval/runs/{run_id}")
+async def eval_get(run_id: str, user=Depends(get_current_user)):
+    from . import evaluate
+    run = await asyncio.to_thread(evaluate.get_run, run_id)
+    if not run:
+        raise HTTPException(404, "Test run not found")
+    return run
+
+
 @router.get("/{dept_id}")
 async def get_one(dept_id: str, user=Depends(get_current_user)):
     d = await asyncio.to_thread(_own, dept_id, user)

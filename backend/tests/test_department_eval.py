@@ -1,0 +1,114 @@
+"""The Department Test page's engine: seeding, sealed workspaces, real Sarah -> Quinn -> Maya runs, grading.
+
+A stand-in AI answers like a good model (except one deliberate mistake), so this proves the harness itself;
+the real model is graded when the test is run from the page.
+"""
+import json
+import time
+
+import pytest
+
+from tests.test_agent_engine import PROMPTS, client, db, env, fake_llm  # noqa: F401
+
+
+def _case(prompt):
+    from departments import evaluate
+    for biz, cases in evaluate.CASES.items():
+        for dept, q, expect, truth in cases:
+            if q in prompt and f"THIS DEPARTMENT: {dept}" in prompt:
+                return biz, dept, q, expect, truth
+            if q in prompt and "THIS DEPARTMENT" not in prompt and f"Department: {dept}" in prompt:
+                return biz, dept, q, expect, truth
+    return None
+
+
+async def model(system, prompt, purpose="", agent=""):
+    PROMPTS.append(system + "\n" + prompt)
+    c = _case(prompt)
+    if purpose == "dept_check" and c:
+        biz, dept, q, expect, truth = c
+        assert "GLOSSARY" in prompt and "OTHER DEPARTMENTS" in prompt
+        if expect == "refuse":
+            return json.dumps({"in_scope": False, "kind": "data", "question": q, "belongs_to": truth})
+        return json.dumps({"in_scope": True, "kind": "data", "question": q})
+    if purpose == "nl2sql" and c:
+        biz, dept, q, expect, truth = c
+        if dept == "Credit Cards" and "outstanding" in q:  # deliberate mistake: wrong column
+            truth = "SELECT SUM(credit_limit) FROM demo_bank.card_accounts"
+        if dept == "Credit Cards" and "ROI" in q:  # sloppy SQL over all products: the department limit fixes it
+            truth = "SELECT AVG(interest_rate) FROM demo_bank.products"
+        return json.dumps({"sql": truth, "explanation": q})
+    if purpose == "compose_answer" or purpose == "answer":
+        return json.dumps({"answer": "Here is the result."})
+    return await fake_llm(system, prompt, purpose, agent)
+
+
+@pytest.fixture(scope="module")
+def evalclient(client, env):  # noqa: F811
+    from agent_engine import llm
+    from departments import evaluate, store as dstore
+    from departments.api import router as departments_router
+    from privacy import policy
+
+    dstore._ready = evaluate._ready = policy._ready = False
+    policy.set_role("user-1", "admin")
+    client.app.include_router(departments_router)
+    llm.set_llm(model)
+    yield client
+    llm.set_llm(fake_llm)
+    dstore._ready = evaluate._ready = False
+
+
+def _wait(client, run_id, limit=300):
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        run = client.get(f"/departments/eval/runs/{run_id}").json()
+        if run["status"] != "running":
+            return run
+        time.sleep(1)
+    raise AssertionError("test run didn't finish")
+
+
+def test_scenarios_for_the_page(evalclient):
+    data = evalclient.get("/departments/eval/scenarios").json()
+    assert set(data["businesses"]) == {"bank", "insurance", "retail"} and data["engine_running"]
+    loans = data["businesses"]["bank"]["departments"][0]
+    assert loans["name"] == "Loans" and loans["glossary"][0]["term"] == "ROI"
+
+
+def test_full_run_through_the_page(evalclient, env):  # noqa: F811
+    from departments import store as dstore
+
+    r = evalclient.post("/departments/eval/run", json={"businesses": ["bank", "retail"]})
+    assert r.status_code == 200, r.text
+    run = r.json()
+    assert run["status"] == "running" and run["total"] == 18
+    assert evalclient.post("/departments/eval/run", json={}).status_code == 409  # one at a time
+    run = _wait(evalclient, run["id"])
+    assert run["status"] == "done", run.get("error")
+    by_q = {(r["department"], r["question"]): r for r in run["results"]}
+
+    assert by_q[("Loans", "What is our average ROI?")]["verdict"] == "PASS"
+    assert by_q[("Fixed Deposits", "What is our average ROI?")]["verdict"] == "PASS"
+    # sloppy SQL over every product still gives the card ROI (39): the department limit added the CARD filter
+    assert by_q[("Credit Cards", "What is our average ROI?")]["verdict"] == "PASS"
+    # a real mistake is caught: total credit limit is not the outstanding balance
+    card = by_q[("Credit Cards", "What is the total outstanding on cards?")]
+    assert card["verdict"] == "FAIL" and "expected 263,000" in card["why"]
+    ref = by_q[("Loans", "How many fixed deposits mature in 2027?")]
+    assert ref["verdict"] == "PASS" and ref["reply"]["belongs_to"] == "Fixed Deposits"
+    # the department limit was applied to the real SQL Sarah ran
+    assert "product_type = 'LOAN'" in by_q[("Loans", "What is our average ROI?")]["reply"]["sql"]
+
+    s = run["score"]
+    assert s["total"] == 18 and s["FAIL"] == 1 and s["businesses"]["bank"]["named_right_team"] == 6
+    assert s["businesses"]["retail"]["answers_right"] == 3
+
+    # sealed: the user's own workspace never got test departments, and test ones are cleaned up
+    assert not [d for d in dstore.list_departments("eval:bank")]
+    assert db(env, "SELECT COUNT(*) FROM dept_departments WHERE workspace_id LIKE 'eval:%%'")[0][0] == 0
+    # kept for the team to look at later
+    runs = evalclient.get("/departments/eval/runs").json()["runs"]
+    assert runs[0]["id"] == run["id"] and runs[0]["score"]["total"] == 18
+    again = evalclient.get(f"/departments/eval/runs/{run['id']}").json()
+    assert len(again["results"]) == 18

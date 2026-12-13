@@ -23,4 +23,3 @@ backend/env
 # encryption master keys: never commit
 *.key
 .aibridge/
-scripts/eval_results/

@@ -45,16 +45,15 @@ functions that run hidden SQL or read files, writes, locks, sleeps, multiple sta
 can't be talked around, bare table names pinned to the department's schema (a look-alike table planted in
 `public` is never read), and a bank, an insurer and a retailer kept apart.
 
-**Context and business, with the real AI (`scripts/department_eval.py`):** with the backend and agent
-engine running:
-```bash
-python scripts/department_eval.py --email you@example.com              # bank, insurance, retail
-python scripts/department_eval.py --email you@example.com --business bank --keep bank
-python scripts/department_eval.py --email you@example.com --cleanup    # remove demo schemas + connectors
-```
-It creates `demo_bank`, `demo_insurance` and `demo_retail` in your database, sets up their departments
-through the API, asks 25 questions and checks every answer against the number computed straight from SQL:
-the same word meaning different things per department (Loans/FD/Cards "ROI"; Motor vs Health "settlement
-ratio"; Stores vs E-commerce "conversion"), refusals that name the right team, a prompt-injection attempt,
-and an off-topic question. Demo departments are removed afterwards unless `--keep`. Results with the SQL and
-replies: `scripts/eval_results/`.
+**Context and business, with the real AI: Data Governance → 🧪 Department Test.** Pick Bank, Insurance
+and/or Retail and press **Run**. Each business is set up in a sealed test workspace (`eval:<business>`, demo
+data in `demo_bank` / `demo_insurance` / `demo_retail`), so your own departments and data are never touched.
+25 questions are asked with the live AI and every answer is checked against the number computed straight
+from the data: the same word meaning different things per department (Loans/FD/Cards "ROI"; Motor vs Health
+"settlement ratio"; Stores vs E-commerce "conversion"), refusals that name the right team, a prompt-injection
+attempt and an off-topic question. Progress and grades show live; "How it answered" shows the SQL and the
+department meaning used. Runs are kept in `public.dept_eval_runs` ("Earlier runs"). Admins only; the agent
+engine must be running. Questions and data: `backend/departments/evaluate.py`.
+
+Same test from a terminal: `python scripts/department_eval.py --email you@example.com [--business bank]`.
+Harness test (stand-in AI): `tests/test_department_eval.py`.
