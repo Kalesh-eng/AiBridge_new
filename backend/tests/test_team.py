@@ -18,8 +18,8 @@ class Who:
 def team(client, env):
     from departments import store as dstore
     from privacy import policy
-    from team import store as tstore
-    dstore._ready = policy._ready = tstore._ready = False  # each test module gets a fresh database
+    from team import store as tstore, accounts as taccounts
+    dstore._ready = policy._ready = tstore._ready = taccounts._ready = False  # each test module gets a fresh database
     db(env, """
     CREATE TABLE IF NOT EXISTS public.users (id varchar PRIMARY KEY, email varchar UNIQUE, full_name varchar,
         password varchar, created_at timestamptz DEFAULT now());
@@ -283,3 +283,61 @@ def test_sign_in_key_is_never_a_public_default(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("real_auth", pathlib.Path(__file__).parents[1] / "auth.py")
     src = spec.loader.get_source("real_auth")
     assert '"aibridge-secret-key")' not in src and "_PUBLIC_KEYS" in src
+
+
+
+def test_all_accounts_page(team, env):
+    """Install admins see every account in every business, add people or client businesses, turn off, remove."""
+    from team import accounts, store
+    from knowledge.store import workspace_of
+    analyst = db(env, "SELECT id FROM public.users WHERE email='loans@demobank.test'")[0][0]
+    dev = db(env, "SELECT id FROM public.users WHERE email='developer@demobank.test'")[0][0]
+    assert accounts.is_install_admin(OWNER) and not accounts.is_install_admin(dev)
+    assert not accounts.is_install_admin("other-1")  # owner of another business is not an install admin
+    team.as_user(analyst, "loans@demobank.test")
+    try:
+        assert team.get("/team/accounts").status_code == 403
+        assert team.post("/team/accounts", json={"email": "x@y.test"}).status_code == 403
+    finally:
+        team.as_owner()
+
+    accounts.record_login(analyst); accounts.record_login(analyst)
+    r = team.get("/team/accounts").json()
+    by = {a["email"]: a for a in r["accounts"]}
+    assert by["kalesh@example.com"]["is_install_owner"] and by["kalesh@example.com"]["your_business"]
+    assert by["boss@otherco.test"]["business"] == "Other Co" and not by["boss@otherco.test"]["your_business"]
+    assert by["boss@otherco.test"]["is_business_owner"]
+    assert by["loans@demobank.test"]["logins"] == 2 and by["loans@demobank.test"]["last_login"]
+    assert {b["name"] for b in r["businesses"]} >= {"Demo Bank", "Other Co"}
+
+    # a new client business: separate data, its own admin, not in the AI team
+    c = team.post("/team/accounts", json={"mode": "client", "email": "cio@citybank.test", "full_name": "CIO",
+                                          "business_name": "City Bank pilot"}).json()
+    assert len(c["temp_password"]) == 12 and c["business"] == "City Bank pilot"
+    ws = workspace_of(Who(c["id"], c["email"]))
+    assert ws == c["business_id"] and ws != "ws-bank"
+    assert store.owned_workspace(c["id"]) == ws and not store.is_install_team(c["id"])
+    assert team.post("/team/accounts", json={"mode": "client", "email": "cio@citybank.test"}).status_code == 409
+    m = team.post("/team/accounts", json={"mode": "mine", "email": "new@demobank.test", "role": "analyst"}).json()
+    assert workspace_of(Who(m["id"], m["email"])) == "ws-bank"
+
+    # turn off / on, remove / restore: also works for owners of other businesses
+    assert team.post(f"/team/accounts/{c['id']}/off").status_code == 200
+    assert "turned off" in store.login_block_reason(c["id"])
+    assert {a["email"]: a for a in team.get("/team/accounts").json()["accounts"]}["cio@citybank.test"]["status"] == "off"
+    assert team.post(f"/team/accounts/{c['id']}/on").status_code == 200
+    assert store.login_block_reason(c["id"]) is None
+    assert team.post(f"/team/accounts/{c['id']}/remove").status_code == 200
+    assert "removed" in store.login_block_reason(c["id"])
+    listed = {a["email"]: a for a in team.get("/team/accounts").json()["accounts"]}
+    assert listed["cio@citybank.test"]["status"] == "removed"
+    assert team.post(f"/team/accounts/{c['id']}/restore").status_code == 200
+    assert store.login_block_reason(c["id"]) is None
+    pw = team.post(f"/team/accounts/{c['id']}/reset-password").json()["temp_password"]
+    assert len(pw) == 12
+
+    # protections
+    assert team.post(f"/team/accounts/{OWNER}/off").status_code == 400  # yourself / the install owner
+    assert team.post(f"/team/accounts/{OWNER}/remove").status_code == 400
+    assert team.post("/team/accounts/nobody/off").status_code == 404
+    assert team.post(f"/team/accounts/{c['id']}/explode").status_code == 404

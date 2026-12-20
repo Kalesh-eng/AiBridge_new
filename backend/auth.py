@@ -206,6 +206,11 @@ def login(email: str, password: str, db: Session) -> dict:
         blocked = None
     if blocked:
         raise HTTPException(status_code=403, detail=blocked)
+    try:
+        from team import accounts as team_accounts
+        team_accounts.record_login(str(user.id))
+    except Exception:
+        pass
     token     = create_token(str(user.id), user.email)
     workspace = _business_workspace(str(user.id), db)
     return {

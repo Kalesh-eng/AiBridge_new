@@ -359,11 +359,13 @@ def auth_me(current_user=Depends(get_current_user), db: Session = Depends(get_db
     try:
         from team import store as _team_store
         install_team = _team_store.is_install_team(str(current_user.id))
+        from team import accounts as _team_accounts
+        install_admin = _team_accounts.is_install_admin(str(current_user.id))
     except Exception:
-        install_team = False
+        install_team = install_admin = False
     return {"id": current_user.id, "email": current_user.email,
             "full_name": current_user.full_name, "workspace": workspace,
-            "role": role, "is_owner": is_owner, "install_team": install_team}
+            "role": role, "is_owner": is_owner, "install_team": install_team, "install_admin": install_admin}
 
 
 # ── Connector Registry ────────────────────────────────────────────────────────

@@ -47,6 +47,7 @@ const NAV = [
   // Settings
   { path: '/connectors',     label: 'Connectors',          color: '#888780', section: 'Settings' },
   { path: '/team',           label: 'Team',                color: '#185FA5' },
+  { path: '/accounts',       label: '👥 All accounts',      color: '#185FA5' },
   { path: '/settings',       label: 'AI Provider',         color: '#888780' },
   { path: '/help',           label: '❓ Help',              color: '#185FA5' },
 ]
@@ -58,7 +59,7 @@ const MEMBER_NAV = [
   { path: '/help',      label: '❓ Help',          color: '#185FA5' },
 ]
 // Developers build data work (ETL, Exchange, Migration…) but don't manage people, governance or AI monitoring.
-const ADMIN_ONLY = ['/governance', '/observability', '/settings']
+const ADMIN_ONLY = ['/governance', '/observability', '/settings', '/accounts']
 export const DEV_NAV = NAV.filter(i => !ADMIN_ONLY.includes(i.path))
   .map(i => i.path === '/team' ? { ...i, label: 'My account' } : i)
 export const DEV_PAGES = DEV_NAV.map(i => i.path)
@@ -97,7 +98,8 @@ export default function Layout({ children }) {
   const [helpOpen, setHelpOpen] = useState(false)
   const isAdmin = !user?.role || user.role === 'admin'
   const base = isAdmin ? NAV : user?.role === 'developer' ? DEV_NAV : MEMBER_NAV
-  const nav = user?.install_team === false ? keepSections(base.filter(i => !AI_TEAM_PAGES.includes(i.path))) : base
+  const visible = base.filter(i => i.path !== '/accounts' || user?.install_admin)  // only the install's own admins
+  const nav = user?.install_team === false ? keepSections(visible.filter(i => !AI_TEAM_PAGES.includes(i.path))) : visible
 
   useEffect(() => {  // F1 opens help for the page you are on, like desktop tools
     const onKey = e => { if (e.key === 'F1') { e.preventDefault(); setHelpOpen(o => !o) } else if (e.key === 'Escape') setHelpOpen(false) }

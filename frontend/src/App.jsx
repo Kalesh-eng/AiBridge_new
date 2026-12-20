@@ -23,6 +23,7 @@ import Pipelines       from './pages/Pipelines'
 import Connectors      from './pages/Connectors'
 import Team            from './pages/Team'
 import Help            from './pages/Help'
+import Accounts        from './pages/Accounts'
 import Approvals       from './pages/Approvals'
 import RecoveryLogs    from './pages/RecoveryLogs'
 import DataQuality     from './pages/DataQuality'
@@ -81,6 +82,7 @@ function PrivateRoute({ children }) {
   const allowed = user?.role === 'developer' ? DEV_PAGES : MEMBER_PAGES
   if (!isAdmin && !allowed.includes(location.pathname)) return <Navigate to={user?.role === 'developer' ? '/' : '/assistant'} replace />
   if (user?.install_team === false && AI_TEAM_PAGES.includes(location.pathname)) return <Navigate to="/" replace />
+  if (location.pathname === '/accounts' && user && !user.install_admin) return <Navigate to="/team" replace />
 
   return (
     <>
@@ -115,6 +117,7 @@ function AppRoutes() {
       <Route path="/connectors"     element={<PrivateRoute><Connectors /></PrivateRoute>} />
       <Route path="/team"           element={<PrivateRoute><Team /></PrivateRoute>} />
       <Route path="/help"           element={<PrivateRoute><Help /></PrivateRoute>} />
+      <Route path="/accounts"       element={<PrivateRoute><Accounts /></PrivateRoute>} />
       <Route path="/approvals"      element={<PrivateRoute><Approvals /></PrivateRoute>} />
       <Route path="/settings"       element={<PrivateRoute><Stub name="AI provider settings" /></PrivateRoute>} />
       <Route path="/office"         element={

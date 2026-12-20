@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from auth import get_current_user
-from team import store
+from team import accounts, store
 
 router = APIRouter(prefix="/team", tags=["team"])
 
@@ -140,6 +140,59 @@ async def cancel(invite_id: str, user=Depends(get_current_user)):
 async def demo(user=Depends(get_current_user)):
     ws = await asyncio.to_thread(_admin, user)
     return await _run(store.demo_users, ws, _uid(user))
+
+
+# ------------------------------------------------------------------ All accounts (install admins)
+def _install_admin(user) -> str:
+    if not accounts.is_install_admin(_uid(user)):
+        raise HTTPException(403, "Only the admins of the business that owns this AIBridge can see all accounts.")
+    return _uid(user)
+
+
+class AccountIn(BaseModel):
+    mode: str = "mine"            # mine | client
+    email: str
+    full_name: str = ""
+    role: str = "analyst"
+    department_ids: List[str] = []
+    business_name: str = ""
+    access_until: Optional[str] = None
+
+
+class ReasonIn(BaseModel):
+    reason: str = ""
+
+
+@router.get("/accounts")
+async def all_accounts(user=Depends(get_current_user)):
+    await asyncio.to_thread(_install_admin, user)
+    out = await _run(accounts.list_accounts)
+    out["me"] = _uid(user)
+    return out
+
+
+@router.post("/accounts")
+async def add_account(body: AccountIn, user=Depends(get_current_user)):
+    by = await asyncio.to_thread(_install_admin, user)
+    return await _run(accounts.add_account, body.mode, body.email, body.full_name, by, body.role,
+                      body.department_ids, body.business_name, body.access_until)
+
+
+@router.post("/accounts/{user_id}/{action}")
+async def account_action(user_id: str, action: str, body: Optional[ReasonIn] = None, user=Depends(get_current_user)):
+    by = await asyncio.to_thread(_install_admin, user)
+    reason = body.reason if body else ""
+    if action == "off":
+        await _run(accounts.turn_off, user_id, by, reason)
+    elif action in ("on", "restore"):
+        await _run(accounts.turn_on, user_id, by)
+    elif action == "remove":
+        await _run(accounts.remove, user_id, by, reason)
+    elif action == "reset-password":
+        return {"temp_password": await _run(accounts.reset_password, user_id, by)}
+    else:
+        raise HTTPException(404, "Unknown action.")
+    return {"ok": True}
 
 
 @router.post("/password")

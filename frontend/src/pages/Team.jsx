@@ -9,7 +9,7 @@ import { getErrorMessage } from '../components/ErrorBoundary'
 import api from '../api/api'
 import PasswordInput from '../components/PasswordInput'
 
-const LEVELS = {
+export const LEVELS = {
   admin:      { label: 'Admin',      color: '#7C3AED', bg: '#F3E8FF', text: 'Sets everything up, manages people, sees confidential values.' },
   developer:  { label: 'Developer',  color: '#BE185D', bg: '#FCE7F3', text: 'Builds data work: Connectors, ETL Agent, Exchange, Migration, Pipelines, Scheduler, Logs. Sensitive values masked; no people or governance settings.' },
   management: { label: 'Management', color: '#1D4ED8', bg: '#DBEAFE', text: 'Asks about the whole business (if allowed on the Departments tab).' },
@@ -23,11 +23,11 @@ const btn = (bg = '#185FA5', color = '#fff') => ({ padding: '7px 12px', borderRa
   background: bg, color, fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' })
 const small = { fontSize: 11, color: '#6b7280' }
 
-const plusDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10) }
-const nice = iso => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''
+export const plusDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10) }
+export const nice = iso => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''
 const ENDS = [['', 'Never'], ['7', '7 days (prospect trial)'], ['14', '14 days'], ['30', '30 days'], ['date', 'Pick a date…']]
 
-function EndsPicker({ value, onChange }) {
+export function EndsPicker({ value, onChange }) {
   const [kind, setKind] = useState(value ? 'date' : '')
   return (
     <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
@@ -49,7 +49,7 @@ function Ends({ p }) {
   return null
 }
 
-function Level({ role }) {
+export function Level({ role }) {
   const l = LEVELS[role] || LEVELS.analyst
   return <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10, color: l.color, background: l.bg }}>{l.label}</span>
 }
@@ -72,7 +72,7 @@ function DeptPicker({ departments, value, onChange }) {
   )
 }
 
-function SecretBox({ title, lines, onClose }) {
+export function SecretBox({ title, lines, onClose }) {
   const text = lines.join('\n')
   return (
     <div style={{ ...card, background: '#FFFBEB', borderColor: '#FCD34D' }}>

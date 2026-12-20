@@ -433,6 +433,32 @@ export const HELP = [
     ],
   },
   {
+    id: 'accounts', group: 'Settings', title: 'All accounts', icon: '👥', path: '/accounts',
+    summary: 'Everyone who can sign in to this AIBridge, in every business. Only the admins of the business that owns this AIBridge (yours) see this page.',
+    sections: [
+      { name: 'Top boxes', items: [
+        ['Accounts / Active / Turned off / Access ended / Removed', 'Counts. Click one to show only those accounts.'],
+        ['Businesses', 'How many separate businesses exist on this AIBridge (yours, client companies, trial sandboxes).'],
+      ] },
+      { name: 'Adding', items: [
+        ['➕ Person in my business', 'Adds them to your business with an access level, departments and an optional end date. Same as Settings → Team. Shows a one-time temporary password.'],
+        ['🏢 New client business', 'Creates a separate business with this person as its owner and admin: their own connectors, departments and data, invisible to you and everyone else in the app. For a client company or a pilot.'],
+      ] },
+      { name: 'The list', items: [
+        ['Search / status / business filters', 'Find accounts by name, email or business; show only one status or one business. Removed accounts are hidden unless you choose Removed.'],
+        ['Business', 'Which business the person works in; "yours" marks your own. Owner of this AIBridge, Business owner or Member.'],
+        ['Last sign-in', 'When they last signed in and how many times (counted from this version on).'],
+        ['Reset password', 'Gives a new temporary password, shown once; the old one stops working.'],
+        ['Turn off / Turn on', 'Stops or allows signing in, at once, also for open sessions. Turning off a business owner makes their business unusable until turned on.'],
+        ['Remove / Restore', 'Takes away all access. Nothing they made is deleted, so Restore brings everything back.'],
+        ['Protections', 'You can\'t change your own account here, and the owner of this AIBridge is always on. Your business always keeps one active admin.'],
+      ] },
+      { name: 'Businesses on this AIBridge', items: [
+        ['Each row', 'Business name, owner, number of people and start date. Click to see its people in the list.'],
+      ] },
+    ],
+  },
+  {
     id: 'settings', group: 'Settings', title: 'AI Provider', icon: '🤖', path: '/settings',
     summary: 'Which AI model AIBridge uses. Set by your administrator in the server settings for now.',
     sections: [{ name: 'Notes', items: [

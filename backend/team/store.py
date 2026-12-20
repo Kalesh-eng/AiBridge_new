@@ -146,7 +146,11 @@ def is_install_team(user_id: str) -> bool:
 
 
 def login_block_reason(user_id: str) -> Optional[str]:
-    """Why this person can't sign in (deactivated member), or None."""
+    """Why this person can't sign in (account turned off/removed, member turned off, access ended), or None."""
+    from team import accounts
+    blocked = accounts.block_reason(user_id)
+    if blocked:
+        return blocked
     if owned_workspace(user_id):
         return None
     m = membership(user_id)
