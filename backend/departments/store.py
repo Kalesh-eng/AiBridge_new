@@ -137,7 +137,11 @@ def delete_department(dept_id: str, workspace_id: str) -> bool:
         cur.execute("UPDATE public.dept_departments SET parent_id=(SELECT parent_id FROM public.dept_departments "
                     "WHERE id=%s) WHERE parent_id=%s", (dept_id, dept_id))  # children move up a level
         cur.execute("DELETE FROM public.dept_departments WHERE id=%s AND workspace_id=%s", (dept_id, workspace_id))
-        return cur.rowcount > 0
+        gone = cur.rowcount > 0
+        if gone:  # nobody stays "with" a department that no longer exists: they're asked to pick again
+            cur.execute("DELETE FROM public.dept_current WHERE department_id::text=%s AND workspace_id=%s",
+                        (str(dept_id), workspace_id))
+        return gone
 
 
 def set_status(dept_ids: Iterable[str], status: str) -> int:

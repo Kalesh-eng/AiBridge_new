@@ -215,7 +215,13 @@ async def _ask(workspace_id: str, user: Any, question: str, *, key: str, role: O
         p = await asyncio.to_thread(prof.whole_business, workspace_id)
         others: List[Dict[str, Any]] = []
     else:
-        p = await asyncio.to_thread(prof.profile, state["department_id"])
+        try:
+            p = await asyncio.to_thread(prof.profile, state["department_id"])
+        except KeyError:  # the department was deleted (or a sample reloaded): forget it and ask again
+            await asyncio.to_thread(store.set_current, key, workspace_id, None, False)
+            opts = await asyncio.to_thread(options_for, workspace_id, user, role, extra_keys)
+            return {"type": "need_department", "options": opts,
+                    "text": "That department no longer exists. " + options_text(opts)}
         depts = await asyncio.to_thread(store.list_departments, workspace_id, False)
         others = [await asyncio.to_thread(prof.profile, d["id"]) for d in depts if d["id"] != p["id"]]
 

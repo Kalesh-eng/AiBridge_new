@@ -190,3 +190,20 @@ def test_reopened_chat_continues_only_for_its_owner_and_department(chat, env):  
     assert b["type"] == "refused" and b["conversation_id"] != conv
     n = client.delete("/departments/history/mine").json()["deleted"]
     assert n >= 5 and client.get("/departments/history/mine").json()["items"] == []
+
+
+def test_deleted_department_asks_to_pick_again(chat, env):  # noqa: F811
+    client, depts = chat
+    client.post("/departments/select", json={"choice": depts["Loans"]})
+    ws = db(env, "SELECT workspace_id FROM dept_departments WHERE id=%s", depts["Loans"])[0][0]
+    # a choice left pointing at a department that's gone (e.g. from before this fix): asked again, no crash
+    db(env, "UPDATE dept_current SET department_id='00000000-0000-0000-0000-000000000000' WHERE workspace_id=%s", ws)
+    r = client.post("/departments/ask", json={"question": "What is the processing fee?"})
+    assert r.status_code == 200 and r.json()["type"] == "need_department"
+    assert "no longer exists" in r.json()["text"]
+    # deleting a department now clears everyone's choice of it
+    client.post("/departments/select", json={"choice": depts["Credit Cards"]})
+    client.delete(f"/departments/{depts['Credit Cards']}")
+    assert client.get("/departments/me").json()["current"]["department_id"] is None
+    r = client.post("/departments/ask", json={"question": "What is the late fee?"})
+    assert r.json()["type"] == "need_department"
