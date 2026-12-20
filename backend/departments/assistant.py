@@ -204,14 +204,17 @@ def refusal(p: Dict[str, Any], belongs_to: Optional[str]) -> str:
 async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str] = None,
               role: Optional[str] = None, extra_keys: Optional[List[str]] = None,
               timeout_s: float = float(os.getenv("DEPT_ANSWER_TIMEOUT", "240")),
-              conversation_id: Optional[str] = None) -> Dict[str, Any]:
+              conversation_id: Optional[str] = None, edit_of: Optional[int] = None) -> Dict[str, Any]:
     """Answer as the person's current department, with follow-up context, and save the exchange (masked).
-    conversation_id continues that chat (only the same person's, in the same department); "new" starts afresh."""
+    conversation_id continues that chat (only the same person's, in the same department); "new" starts afresh.
+    edit_of replaces one of the person's earlier questions: it and the turns after it stop counting as context."""
     from . import history
     key = key or user_key(user)
     t0 = time.time()
     state = await asyncio.to_thread(store.current, key, workspace_id)
     dept = None if state.get("whole_business") else state.get("department_id")
+    if edit_of:
+        conversation_id = await asyncio.to_thread(history.supersede, edit_of, key, workspace_id)  # PermissionError
     try:
         if conversation_id == "new":
             turns = []
@@ -226,7 +229,7 @@ async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str]
     if turns:
         reply["follow_up_of"] = len(turns)
     saved = await asyncio.to_thread(history.record, workspace_id, key, user, (question or "").strip(),
-                                    reply, dept, time.time() - t0, conversation_id)
+                                    reply, dept, time.time() - t0, conversation_id, edit_of)
     reply["history_id"], reply["conversation_id"] = (saved or (None, None))
     return reply
 

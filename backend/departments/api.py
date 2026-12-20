@@ -85,6 +85,7 @@ class SelectIn(BaseModel):
 class AskIn(BaseModel):
     question: str
     conversation_id: Optional[str] = None  # continue this chat ("new" = start a fresh one)
+    edit_of: Optional[int] = None  # history id of one of my earlier questions that this one replaces
 
 
 @router.get("")
@@ -138,7 +139,10 @@ async def ask(body: AskIn, user=Depends(get_current_user)):
     if len(body.question.strip()) < 2:
         raise HTTPException(400, "Ask a question.")
     ws = await asyncio.to_thread(_ws, user)
-    return await assistant.ask(ws, user, body.question, conversation_id=body.conversation_id)
+    try:
+        return await assistant.ask(ws, user, body.question, conversation_id=body.conversation_id, edit_of=body.edit_of)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
 
 
 @router.put("/settings")

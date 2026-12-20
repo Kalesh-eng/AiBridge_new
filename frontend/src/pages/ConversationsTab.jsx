@@ -33,7 +33,10 @@ function ChatRow({ c }) {
         <span style={{ color: '#9CA3AF', whiteSpace: 'nowrap', width: 120, flexShrink: 0 }}>{when(c.at)}</span>
         <span style={{ width: 150, flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={c.user_email || c.user_key}>{c.user_email || c.user_key}</span>
         <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10, background: '#EFF6FF', color: '#1D4ED8', whiteSpace: 'nowrap' }}>{c.department_name || '—'}</span>
-        <span style={{ flex: 1 }}>{c.question}</span>
+        <span style={{ flex: 1, color: c.superseded ? '#9CA3AF' : undefined }}>{c.question}
+          {c.superseded && <span title="The person edited this question; the edited version replaced it" style={{ fontSize: 10, marginLeft: 6, color: '#6B7280' }}>✏️ edited away</span>}
+          {c.edited_from && <span title="An edited version of an earlier question" style={{ fontSize: 10, marginLeft: 6, color: '#185FA5' }}>✏️ edited</span>}
+        </span>
         <span style={{ color: o.fg, fontWeight: 600, whiteSpace: 'nowrap' }}>{o.icon} {o.text}{c.belongs_to ? ` → ${c.belongs_to}` : ''}</span>
         <span style={{ color: '#9CA3AF', whiteSpace: 'nowrap', width: 48, textAlign: 'right' }}>{c.seconds != null ? `${Math.round(c.seconds)}s` : ''}</span>
       </div>
@@ -107,6 +110,7 @@ export default function ConversationsTab() {
         <Tile value={t.people} text="people" />
         <Tile value={t.refused} text="refused (other department)" color="#B45309" />
         <Tile value={t.unanswered} text="couldn't answer" color="#B91C1C" />
+        <Tile value={t.edited} text="questions rephrased" color="#185FA5" />
       </div>
 
       {ins && (
@@ -149,6 +153,18 @@ export default function ConversationsTab() {
               <div key={i} style={{ borderTop: '1px solid #F3F4F6', padding: '6px 0', fontSize: 12 }}>
                 {(OUTCOME[u.outcome] || {}).icon} <b>{u.department_name}</b>: {u.question}
                 <span style={{ color: '#9CA3AF' }}> · {when(u.at)}</span>
+              </div>
+            ))}
+          </div>
+
+          <div style={card}>
+            <div style={label}>✏️ Questions people rephrased</div>
+            <div style={{ fontSize: 11, color: '#6B7280', marginBottom: 6 }}>People edit a question when the first answer missed. Compare the two to see what the assistant misread; a glossary term or document often fixes it.</div>
+            {(ins.rephrased || []).length === 0 ? <div style={{ fontSize: 12, color: '#9CA3AF' }}>No edited questions.</div> : ins.rephrased.map((r, i) => (
+              <div key={i} style={{ borderTop: '1px solid #F3F4F6', padding: '6px 0', fontSize: 12 }}>
+                <b>{r.department_name}</b>: <span style={{ color: '#9CA3AF', textDecoration: 'line-through' }}>{r.original}</span>
+                <span style={{ color: '#6B7280' }}> ({(OUTCOME[r.original_outcome] || {}).text || r.original_outcome})</span>
+                <div>→ {r.edited} <span style={{ color: '#6B7280' }}>({(OUTCOME[r.edited_outcome] || {}).text || r.edited_outcome})</span></div>
               </div>
             ))}
           </div>

@@ -91,12 +91,17 @@ Every question to a department assistant is saved (`departments/history.py`, tab
   question as to any other.
 - **Your own history:** 💬 Ask AIBridge → Recent (by day), ＋ New chat, reopen and continue a chat, Delete my
   history. Telegram: `/history` (last 10), `/history delete`.
+- **Edit a question:** ✏️ Edit on any of your own questions in Ask AIBridge → Save & ask. The new answer
+  replaces it and everything after it in that chat. The original is kept (marked superseded, linked from the
+  new one by `edited_from`) but no longer used as follow-up context. Only your own questions can be edited.
+  Admins see **✏️ Questions people rephrased** on Conversations (original → edited): usually a sign the first
+  one was misread, so a glossary term or document can fix it.
 - **Admins: Data Governance → 💬 Conversations:** every chat with filters (department, result, channel, person,
   text) and details (SQL, sources, how it was understood); questions, people, refusals, couldn't-answer per
   department; **gap finder**: most-refused questions and where they were sent, unanswered questions (📄 no
   documents / ⚠️ data didn't answer), slowest answers.
 - API: `GET/DELETE /departments/history/mine`; admin `GET /departments/history`, `GET
   /departments/history/insights`, `PUT /departments/history/settings`. `POST /departments/ask` takes an
-  optional `conversation_id` ("new" starts a fresh chat).
+  optional `conversation_id` ("new" starts a fresh chat) and `edit_of` (history id of the question it replaces).
 - Tests: `tests/test_chat_history.py`.
 

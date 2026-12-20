@@ -33,7 +33,7 @@ function dayLabel(iso) {
 function Recent({ items, current, onOpen, onNew, onDelete, retention }) {
   const convs = []
   const seen = {}
-  for (const i of items) {
+  for (const i of items.filter(x => !x.superseded)) {  // edited-away turns aren't part of the chat any more
     if (seen[i.conversation_id]) { seen[i.conversation_id].n++; seen[i.conversation_id].question = i.question; continue }  // title = first question
     seen[i.conversation_id] = { ...i, n: 1 }
     convs.push(seen[i.conversation_id])
@@ -75,14 +75,15 @@ export default function Assistant() {
   const [busy, setBusy] = useState(false)
   const [conversation, setConversation] = useState('new')
   const [recent, setRecent] = useState({ items: [], retention_days: 0 })
+  const [editing, setEditing] = useState(null)  // { index, text }
   const end = useRef(null)
 
   const loadRecent = () => api.get('/departments/history/mine?limit=300').then(r => setRecent(r.data)).catch(() => {})
   const openChat = (cid) => {
-    const turns = recent.items.filter(i => i.conversation_id === cid).reverse()
+    const turns = recent.items.filter(i => i.conversation_id === cid && !i.superseded).reverse()
     const msgs = []
     for (const t of turns) {
-      msgs.push({ who: 'you', text: t.question, at: t.at })
+      msgs.push({ who: 'you', text: t.question, at: t.at, history_id: t.id, edited: !!t.edited_from })
       msgs.push({ who: 'ai', type: t.outcome === 'refused' ? 'refused' : t.outcome === 'error' ? 'error' : 'answer',
         text: t.answer, department: t.department_name, terms_used: t.terms_used, sources: t.sources, belongs_to: t.belongs_to,
         rewritten: t.rewritten })
@@ -90,7 +91,7 @@ export default function Assistant() {
     setMessages([{ who: 'ai', type: 'info', text: `Earlier chat with ${turns[0]?.department_name || 'your department'}. Ask a follow-up to continue it${me?.current?.name && me.current.name !== turns[0]?.department_name ? ` (switch to ${turns[0]?.department_name} first: follow-ups stay within one department)` : ''}.` }, ...msgs])
     setConversation(cid)
   }
-  const newChat = () => { setMessages([]); setConversation('new') }
+  const newChat = () => { setMessages([]); setConversation('new'); setEditing(null) }
   const deleteMine = async () => {
     if (!window.confirm('Delete all your saved questions and answers? This can\'t be undone.')) return
     await api.delete('/departments/history/mine').catch(() => {})
@@ -107,16 +108,23 @@ export default function Assistant() {
   }, [])
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages])
 
-  const ask = async () => {
-    const q = question.trim()
+  // editOf: { index, history_id } = replace that question and everything after it
+  const send = async (text, editOf) => {
+    const q = (text || '').trim()
     if (!q || busy) return
-    setQuestion(''); setBusy(true)
-    setMessages(m => [...m, { who: 'you', text: q }])
+    setBusy(true); setEditing(null)
+    if (!editOf) setQuestion('')
+    setMessages(m => [...(editOf ? m.slice(0, editOf.index) : m), { who: 'you', text: q, edited: !!editOf }])
     try {
-      const { data } = await api.post('/departments/ask', { question: q, conversation_id: conversation })
+      const { data } = await api.post('/departments/ask', { question: q, conversation_id: conversation,
+        ...(editOf ? { edit_of: editOf.history_id } : {}) })
       if (data.type === 'need_department') { setSwitching(true); loadMe() }
       if (data.conversation_id) setConversation(data.conversation_id)
-      setMessages(m => [...m, { who: 'ai', ...data }])
+      setMessages(m => {
+        const out = [...m]
+        for (let k = out.length - 1; k >= 0; k--) if (out[k].who === 'you') { out[k] = { ...out[k], history_id: data.history_id }; break }
+        return [...out, { who: 'ai', ...data }]
+      })
       loadRecent()
     } catch (e) {
       setMessages(m => [...m, { who: 'ai', type: 'error', text: e?.response?.data?.detail || 'Something went wrong' }])
@@ -124,6 +132,7 @@ export default function Assistant() {
     setBusy(false)
   }
 
+  const ask = () => send(question)
   const current = me?.current?.name
   return (
     <>
@@ -148,7 +157,25 @@ export default function Assistant() {
             <div key={i} style={{ justifySelf: m.who === 'you' ? 'end' : 'start', maxWidth: '85%', background: m.who === 'you' ? '#EFF6FF' : m.type === 'refused' ? '#FFF7ED' : m.type === 'error' ? '#FEF2F2' : '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: 10, padding: '10px 12px', fontSize: 13, whiteSpace: 'pre-wrap' }}>
               {m.who === 'ai' && m.department && <div style={{ fontSize: 10, color: '#6B7280', marginBottom: 4 }}>{m.department} assistant{m.terms_used?.length ? ` · read as: ${m.terms_used.join(', ')}` : ''}{m.follow_up_of ? ' · follow-up' : ''}</div>}
               {m.who === 'ai' && m.rewritten && <div style={{ fontSize: 11, color: '#6B7280', fontStyle: 'italic', marginBottom: 4 }}>Understood as: “{m.rewritten}”</div>}
-              {m.type === 'need_department' ? 'Pick your department above first.' : m.text}
+              {m.who === 'you' && editing?.index === i ? (
+                <div style={{ display: 'grid', gap: 6, minWidth: 320 }}>
+                  <textarea autoFocus rows={2} value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value })}
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(editing.text, { index: i, history_id: m.history_id }) } if (e.key === 'Escape') setEditing(null) }}
+                    style={{ fontSize: 13, padding: '6px 8px', border: '1px solid #93C5FD', borderRadius: 6, resize: 'vertical', fontFamily: 'inherit' }} />
+                  <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                    <button onClick={() => setEditing(null)} style={{ fontSize: 12, padding: '4px 10px', border: '1px solid #D1D5DB', background: '#fff', borderRadius: 6, cursor: 'pointer' }}>Cancel</button>
+                    <button disabled={!editing.text.trim() || editing.text.trim() === m.text} onClick={() => send(editing.text, { index: i, history_id: m.history_id })}
+                      style={{ fontSize: 12, padding: '4px 10px', border: 'none', background: '#185FA5', color: '#fff', borderRadius: 6, cursor: 'pointer', fontWeight: 600 }}>Save &amp; ask</button>
+                  </div>
+                  {i < messages.length - 2 && <div style={{ fontSize: 10, color: '#6B7280' }}>The answers after this question will be replaced.</div>}
+                </div>
+              ) : m.type === 'need_department' ? 'Pick your department above first.' : m.text}
+              {m.who === 'you' && editing?.index !== i && (m.edited || (m.history_id && !busy)) && (
+                <div style={{ fontSize: 10, color: '#6B7280', marginTop: 4, textAlign: 'right' }}>
+                  {m.edited && <span>edited</span>}
+                  {m.history_id && !busy && <span onClick={() => setEditing({ index: i, text: m.text })} style={{ cursor: 'pointer', color: '#185FA5', marginLeft: 8 }}>✏️ Edit</span>}
+                </div>
+              )}
               <Table columns={m.columns || []} rows={m.rows || []} />
               {m.sources?.length > 0 && <div style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }}>{m.sources.map(s => `[${s.n}] ${s.title}`).join('  ')}</div>}
             </div>

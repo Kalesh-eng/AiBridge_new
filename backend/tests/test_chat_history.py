@@ -229,3 +229,37 @@ def test_own_subject_is_not_refused(chat):
     assert a["type"] == "refused" and a["belongs_to"] is None  # still refused: not about the business
     a = _ask(client, depts, "Loans", "How many fixed deposits mature in 2027?")
     assert a["type"] == "refused" and a["belongs_to"] == "Fixed Deposits"  # another team's: still refused
+
+
+def test_edit_a_question(chat, env):  # noqa: F811
+    client, depts = chat
+    client.post("/departments/select", json={"choice": depts["Loans"]})
+    first = client.post("/departments/ask", json={"question": "What is the prepayment charge on a fixed-rate home loan?",
+                                                  "conversation_id": "new"}).json()
+    conv = first["conversation_id"]
+    second = client.post("/departments/ask", json={"question": "And on a car loan?", "conversation_id": conv}).json()
+    assert second["follow_up_of"] == 1
+    # edit the FIRST question: it and the follow-up after it are set aside, the new answer takes their place
+    edited = client.post("/departments/ask", json={"question": "What is the processing fee?",
+                                                   "conversation_id": conv, "edit_of": first["history_id"]}).json()
+    assert edited["type"] == "answer" and edited["conversation_id"] == conv and "follow_up_of" not in edited
+    rows = dict(db(env, "SELECT id, superseded FROM chat_history WHERE conversation_id=%s", conv))
+    assert rows[first["history_id"]] and rows[second["history_id"]] and not rows[edited["history_id"]]
+    assert db(env, "SELECT edited_from FROM chat_history WHERE id=%s", edited["history_id"])[0][0] == first["history_id"]
+    # the next follow-up sees the edited question, not the ones it replaced
+    client.post("/departments/ask", json={"question": "And on a car loan?", "conversation_id": conv})
+    recent = CHECKS[-1].split("RECENT CONVERSATION (oldest first):", 1)[1].split("QUESTION:")[0]
+    assert "processing fee" in recent and "prepayment" not in recent
+    # admins see it as a rephrased question (a hint the first one was misread)
+    ins = client.get("/departments/history/insights?days=7").json()
+    assert ins["totals"]["edited"] >= 1
+    assert ins["rephrased"][0]["original"].startswith("What is the prepayment") and \
+        ins["rephrased"][0]["edited"] == "What is the processing fee?"
+    mine = client.get("/departments/history/mine").json()["items"]
+    assert any(i["superseded"] for i in mine) and any(i["edited_from"] == first["history_id"] for i in mine)
+    # nobody can edit someone else's question
+    other = db(env, "INSERT INTO chat_history (workspace_id, conversation_id, user_key, channel, question, outcome) "
+                    "SELECT workspace_id, 'x', 'telegram:5', 'telegram', 'q', 'answered' FROM chat_history LIMIT 1 "
+                    "RETURNING id")[0][0]
+    r = client.post("/departments/ask", json={"question": "hijack", "edit_of": other})
+    assert r.status_code == 403

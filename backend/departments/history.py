@@ -10,6 +10,9 @@
 - Follow-ups: recent_turns() gives the last turns of the same person in the same department within a short
            window, so "and for car loans?" can be understood. A department switch starts afresh.
 - Test runs (Department Test) are never saved.
+- Edits: when someone edits a question, that turn and the turns after it in the chat are marked superseded
+  (kept, for accuracy work, but no longer used as follow-up context) and the new turn points to the original
+  (edited_from). Admins see "Questions people rephrased": usually a sign the AI misread the first one.
 """
 from __future__ import annotations
 
@@ -30,6 +33,8 @@ CREATE TABLE IF NOT EXISTS public.chat_history (
 CREATE INDEX IF NOT EXISTS chat_history_ws_at ON public.chat_history (workspace_id, at DESC);
 CREATE INDEX IF NOT EXISTS chat_history_user_at ON public.chat_history (user_key, at DESC);
 CREATE INDEX IF NOT EXISTS chat_history_dept_at ON public.chat_history (department_id, at DESC);
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS edited_from bigint;
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS superseded boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS public.chat_history_settings (
     workspace_id varchar PRIMARY KEY, retention_days integer NOT NULL, updated_by varchar,
     updated_at timestamptz DEFAULT now());
@@ -101,7 +106,7 @@ def _email(user: Any) -> str:
 # ------------------------------------------------------------------ write
 def record(workspace_id: str, key: str, user: Any, question: str, reply: Dict[str, Any],
            department_id: Optional[str], seconds: float,
-           conversation_id: Optional[str] = None) -> Optional[Tuple[int, str]]:
+           conversation_id: Optional[str] = None, edited_from: Optional[int] = None) -> Optional[Tuple[int, str]]:
     """Save one exchange (masked). Returns (id, conversation_id). Best effort: never breaks answering."""
     channel = channel_of(key)
     if channel is None or reply.get("type") == "need_department":
@@ -122,12 +127,12 @@ def record(workspace_id: str, key: str, user: Any, question: str, reply: Dict[st
             cur.execute(
                 "INSERT INTO public.chat_history (workspace_id, conversation_id, user_key, user_email, channel, "
                 "department_id, department_name, question, answer, outcome, belongs_to, terms_used, sql, sources, "
-                "seconds, rewritten) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "seconds, rewritten, edited_from) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (workspace_id, conversation, key, _email(user) or key,
                  channel, department_id, reply.get("department"), mask(question)[:4000],
                  (mask(reply.get("text")) or "")[:8000], outcome, reply.get("belongs_to"),
                  json.dumps(reply.get("terms_used") or []), mask(reply.get("sql")), json.dumps(sources),
-                 round(float(seconds), 1), mask(reply.get("rewritten"))))
+                 round(float(seconds), 1), mask(reply.get("rewritten")), edited_from))
             row = cur.fetchone()
         _maybe_purge()
         return int(row["id"] if isinstance(row, dict) else row[0]), conversation
@@ -146,7 +151,7 @@ def recent_turns(key: str, workspace_id: str, department_id: Optional[str], n: i
     ensure_tables()
     with _store().cursor() as cur:
         cur.execute("SELECT conversation_id, question, answer, outcome, rewritten, department_id FROM public.chat_history "
-                    "WHERE user_key=%s AND workspace_id=%s AND department_id IS NOT DISTINCT FROM %s "
+                    "WHERE user_key=%s AND workspace_id=%s AND department_id IS NOT DISTINCT FROM %s AND NOT superseded "
                     "AND at > now() - (%s || ' minutes')::interval ORDER BY at DESC, id DESC LIMIT %s",
                     (key, workspace_id, department_id, str(int(minutes)), n))
         rows = [dict(r) for r in cur.fetchall()]
@@ -174,10 +179,26 @@ def conversation_turns(conversation_id: str, key: str, workspace_id: str, depart
     ensure_tables()
     with _store().cursor() as cur:
         cur.execute("SELECT conversation_id, question, answer, outcome, rewritten FROM public.chat_history "
-                    "WHERE conversation_id=%s AND user_key=%s AND workspace_id=%s "
+                    "WHERE conversation_id=%s AND user_key=%s AND workspace_id=%s AND NOT superseded "
                     "AND department_id IS NOT DISTINCT FROM %s ORDER BY at DESC, id DESC LIMIT %s",
                     (conversation_id, key, workspace_id, department_id, n))
         return list(reversed([dict(r) for r in cur.fetchall()]))
+
+
+def supersede(edit_of: int, key: str, workspace_id: str) -> str:
+    """The person edits one of their questions: it and the later turns of that chat are set aside.
+    Returns the chat's conversation_id. Only their own question, in this workspace."""
+    ensure_tables()
+    with _store().cursor() as cur:
+        cur.execute("SELECT conversation_id, at, id FROM public.chat_history WHERE id=%s AND user_key=%s "
+                    "AND workspace_id=%s", (int(edit_of), key, workspace_id))
+        row = cur.fetchone()
+        if not row:
+            raise PermissionError("You can only edit your own questions.")
+        conv = row["conversation_id"]
+        cur.execute("UPDATE public.chat_history SET superseded=true WHERE conversation_id=%s AND user_key=%s "
+                    "AND workspace_id=%s AND (at, id) >= (%s, %s)", (conv, key, workspace_id, row["at"], row["id"]))
+    return conv
 
 
 def turns_text(turns: List[Dict[str, Any]]) -> str:
@@ -208,7 +229,7 @@ def mine(key_list: List[str], workspace_id: str, limit: int = 100) -> List[Dict[
     if not key_list:
         return []
     return _rows("SELECT id, at, conversation_id, channel, department_id, department_name, question, answer, outcome, "
-                 "belongs_to, terms_used, sources, seconds, rewritten FROM public.chat_history "
+                 "belongs_to, terms_used, sources, seconds, rewritten, superseded, edited_from FROM public.chat_history "
                  "WHERE workspace_id=%s AND user_key = ANY(%s) ORDER BY at DESC, id DESC LIMIT %s",
                  (workspace_id, list(key_list), min(int(limit), 500)))
 
@@ -251,6 +272,7 @@ def insights(workspace_id: str, days: int = 30) -> Dict[str, Any]:
                      f"COUNT(*) FILTER (WHERE outcome='answered') AS answered, "
                      f"COUNT(*) FILTER (WHERE outcome='refused') AS refused, "
                      f"COUNT(*) FILTER (WHERE outcome IN ('error','no_documents')) AS unanswered, "
+                     f"COUNT(*) FILTER (WHERE edited_from IS NOT NULL) AS edited, "
                      f"ROUND(AVG(seconds)::numeric, 1) AS avg_seconds, COUNT(DISTINCT COALESCE(user_email, user_key)) AS people "
                      f"{base} GROUP BY department_name ORDER BY chats DESC", d)
     for r in per_dept:
@@ -264,9 +286,15 @@ def insights(workspace_id: str, days: int = 30) -> Dict[str, Any]:
                  f"ORDER BY seconds DESC LIMIT 10", d)
     totals = _rows(f"SELECT COUNT(*) AS chats, COUNT(DISTINCT COALESCE(user_email, user_key)) AS people, "
                    f"COUNT(*) FILTER (WHERE outcome='refused') AS refused, "
-                   f"COUNT(*) FILTER (WHERE outcome IN ('error','no_documents')) AS unanswered {base}", d)[0]
+                   f"COUNT(*) FILTER (WHERE outcome IN ('error','no_documents')) AS unanswered, "
+                   f"COUNT(*) FILTER (WHERE edited_from IS NOT NULL) AS edited {base}", d)[0]
+    rephrased = _rows("SELECT n.department_name, o.question AS original, o.outcome AS original_outcome, "
+                      "o.answer AS original_answer, n.question AS edited, n.outcome AS edited_outcome, n.at "
+                      "FROM public.chat_history n JOIN public.chat_history o ON o.id = n.edited_from "
+                      "WHERE n.workspace_id=%s AND n.at > now() - (%s || ' days')::interval "
+                      "ORDER BY n.at DESC LIMIT 20", d)
     return {"days": int(days), "totals": totals, "departments": per_dept, "refused": refused,
-            "unanswered": unanswered, "slowest": slow}
+            "unanswered": unanswered, "slowest": slow, "rephrased": rephrased}
 
 
 # ------------------------------------------------------------------ retention
