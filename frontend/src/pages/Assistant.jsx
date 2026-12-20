@@ -143,6 +143,28 @@ export default function Assistant() {
   }
 
   const ask = () => send(question)
+
+  // a refusal that offered another department: ask it there (once), or switch to it
+  const routeAsk = async (i) => {
+    const m = messages[i]
+    if (busy || !m.route) return
+    setBusy(true)
+    setMessages(ms => ms.map((x, k) => k === i ? { ...x, routeUsed: true } : x))
+    try {
+      const { data } = await api.post('/departments/ask', { question: m.question, conversation_id: conversation, route_to: m.route.department_id })
+      setMessages(ms => [...ms.slice(0, i + 1), { who: 'ai', ...data }, ...ms.slice(i + 1)])
+      loadRecent()
+    } catch (e) {
+      setMessages(ms => [...ms.slice(0, i + 1), { who: 'ai', type: 'error', text: e?.response?.data?.detail || 'Something went wrong' }, ...ms.slice(i + 1)])
+    }
+    setBusy(false)
+  }
+  const switchTo = async (m) => {
+    await api.post('/departments/select', { choice: m.route.department_id }).catch(() => {})
+    loadMe(); setConversation('new')
+    window.dispatchEvent(new Event('aibridge-department-changed'))
+    setMessages(ms => [...ms, { who: 'ai', type: 'info', text: `You're with ${m.route.department} now. New chat started: ask away.` }])
+  }
   const current = me?.current?.name
   return (
     <>
@@ -166,6 +188,7 @@ export default function Assistant() {
           {messages.map((m, i) => (
             <div key={i} style={{ justifySelf: m.who === 'you' ? 'end' : 'start', maxWidth: '85%', background: m.who === 'you' ? '#EFF6FF' : m.type === 'refused' ? '#FFF7ED' : m.type === 'error' ? '#FEF2F2' : '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: 10, padding: '10px 12px', fontSize: 13, whiteSpace: 'pre-wrap' }}>
               {m.who === 'ai' && m.department && <div style={{ fontSize: 10, color: '#6B7280', marginBottom: 4 }}>{m.department} assistant{m.terms_used?.length ? ` · read as: ${m.terms_used.join(', ')}` : ''}{m.follow_up_of ? ' · follow-up' : ''}</div>}
+              {m.who === 'ai' && m.routed_from && <div style={{ fontSize: 11, color: '#7C3AED', marginBottom: 4 }}>↪ Answered by the {m.department} assistant{m.routed === 'auto' ? ' (routed automatically)' : ''}. You're still with {m.routed_from}.</div>}
               {m.who === 'ai' && m.rewritten && <div style={{ fontSize: 11, color: '#6B7280', fontStyle: 'italic', marginBottom: 4 }}>Understood as: “{m.rewritten}”</div>}
               {m.who === 'you' && editing?.index === i ? (
                 <div style={{ display: 'grid', gap: 6, minWidth: 320 }}>
@@ -188,6 +211,15 @@ export default function Assistant() {
               )}
               <Table columns={m.columns || []} rows={m.rows || []} />
               {m.sources?.length > 0 && <div style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }}>{m.sources.map(s => `[${s.n}] ${s.title}`).join('  ')}</div>}
+              {m.who === 'ai' && m.type === 'refused' && m.route?.allowed && (
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+                  <button disabled={busy || m.routeUsed} onClick={() => routeAsk(i)}
+                    style={{ fontSize: 12, padding: '6px 12px', border: 'none', background: m.routeUsed ? '#C4B5FD' : '#7C3AED', color: '#fff', borderRadius: 6, cursor: busy || m.routeUsed ? 'default' : 'pointer', fontWeight: 600 }}>
+                    {m.routeUsed ? `Asked the ${m.route.department} assistant` : `Ask the ${m.route.department} assistant →`}
+                  </button>
+                  <span onClick={() => switchTo(m)} style={{ fontSize: 11, color: '#6B7280', cursor: 'pointer', textDecoration: 'underline' }}>or switch to {m.route.department}</span>
+                </div>
+              )}
               {m.who === 'ai' && m.history_id && m.type !== 'need_department' && (
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, fontSize: 12 }}>
                   <span title="Good answer" onClick={() => rate(i, 1)} style={{ cursor: 'pointer', opacity: m.feedback === 1 ? 1 : 0.35 }}>👍</span>

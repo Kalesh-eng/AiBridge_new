@@ -204,10 +204,12 @@ def refusal(p: Dict[str, Any], belongs_to: Optional[str]) -> str:
 async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str] = None,
               role: Optional[str] = None, extra_keys: Optional[List[str]] = None,
               timeout_s: float = float(os.getenv("DEPT_ANSWER_TIMEOUT", "240")),
-              conversation_id: Optional[str] = None, edit_of: Optional[int] = None) -> Dict[str, Any]:
+              conversation_id: Optional[str] = None, edit_of: Optional[int] = None,
+              route_to: Optional[str] = None) -> Dict[str, Any]:
     """Answer as the person's current department, with follow-up context, and save the exchange (masked).
     conversation_id continues that chat (only the same person's, in the same department); "new" starts afresh.
-    edit_of replaces one of the person's earlier questions: it and the turns after it stop counting as context."""
+    edit_of replaces one of the person's earlier questions: it and the turns after it stop counting as context.
+    route_to answers this one question as another department the person may use (their own stays as it is)."""
     from . import history
     import uuid
     key = key or user_key(user)
@@ -220,21 +222,26 @@ async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str]
         _trace, _tok = None, None
     try:
         return await _ask_traced(workspace_id, user, question, key, role, extra_keys, timeout_s, conversation_id,
-                                 edit_of, t0, trace_id)
+                                 edit_of, t0, trace_id, route_to)
     finally:
         if _trace is not None and _tok is not None:
             _trace.reset(_tok)
 
 
 async def _ask_traced(workspace_id, user, question, key, role, extra_keys, timeout_s, conversation_id, edit_of,
-                      t0, trace_id) -> Dict[str, Any]:
+                      t0, trace_id, route_to=None) -> Dict[str, Any]:
     from . import history
     state = await asyncio.to_thread(store.current, key, workspace_id)
     dept = None if state.get("whole_business") else state.get("department_id")
+    if route_to:  # one question for another department: only one this person may use; no context carried over
+        opts = await asyncio.to_thread(options_for, workspace_id, user, role or role_of(user), extra_keys)
+        if route_to not in {d["id"] for d in opts["departments"]}:
+            raise PermissionError("You don't have access to that department's assistant.")
+        conversation_id = conversation_id if conversation_id and conversation_id != "new" else None
     if edit_of:
         conversation_id = await asyncio.to_thread(history.supersede, edit_of, key, workspace_id)  # PermissionError
     try:
-        if conversation_id == "new":
+        if conversation_id == "new" or route_to:
             turns = []
         elif conversation_id:
             turns = await asyncio.to_thread(history.conversation_turns, conversation_id, key, workspace_id, dept)
@@ -243,21 +250,29 @@ async def _ask_traced(workspace_id, user, question, key, role, extra_keys, timeo
     except Exception:
         turns = []
     reply = await _ask(workspace_id, user, question, key=key, role=role, extra_keys=extra_keys, timeout_s=timeout_s,
-                       history_text=history.turns_text(turns))
+                       history_text=history.turns_text(turns), route_to=route_to)
+    if route_to and reply.get("type") != "need_department":
+        current = await asyncio.to_thread(store.get_department, dept) if dept else None
+        reply.update(routed_from=(current or {}).get("name") or "Whole business", routed=reply.get("routed") or "asked",
+                     answered_by_id=route_to)
     if turns:
         reply["follow_up_of"] = len(turns)
     reply["trace_id"] = trace_id
     saved = await asyncio.to_thread(history.record, workspace_id, key, user, (question or "").strip(),
-                                    reply, dept, time.time() - t0, conversation_id, edit_of)
+                                    reply, reply.get("answered_by_id") or dept, time.time() - t0, conversation_id,
+                                    edit_of)
     reply["history_id"], reply["conversation_id"] = (saved or (None, None))
     return reply
 
 
 async def _ask(workspace_id: str, user: Any, question: str, *, key: str, role: Optional[str],
-               extra_keys: Optional[List[str]], timeout_s: float, history_text: str = "") -> Dict[str, Any]:
+               extra_keys: Optional[List[str]], timeout_s: float, history_text: str = "",
+               route_to: Optional[str] = None) -> Dict[str, Any]:
     role = role or role_of(user)
     question = (question or "").strip()
     state = await asyncio.to_thread(store.current, key, workspace_id)
+    if route_to:  # answer as that department (access already checked by the caller)
+        state = {"department_id": route_to, "whole_business": False}
     if not state["department_id"] and not state["whole_business"]:
         opts = await asyncio.to_thread(options_for, workspace_id, user, role, extra_keys)
         return {"type": "need_department", "options": opts, "text": options_text(opts)}
@@ -283,8 +298,24 @@ async def _ask(workspace_id: str, user: Any, question: str, *, key: str, role: O
     base = {"department": p["name"], "question": question, "terms_used": verdict.get("terms_used") or [],
             "rewritten": verdict.get("question") if verdict.get("question") != question else None}
     if not verdict.get("in_scope"):
-        return {**base, "type": "refused", "text": refusal(p, verdict.get("belongs_to")),
-                "belongs_to": verdict.get("belongs_to")}
+        text = refusal(p, verdict.get("belongs_to"))
+        route = None
+        target = next((o for o in others if o["name"] == verdict.get("belongs_to")), None)
+        if target and not route_to:  # never route twice
+            mode = await asyncio.to_thread(store.routing_mode, workspace_id)
+            if mode != "off":
+                opts = await asyncio.to_thread(options_for, workspace_id, user, role, extra_keys)
+                allowed = target["id"] in {d["id"] for d in opts["departments"]}
+                if allowed and mode == "auto":
+                    routed = await _ask(workspace_id, user, question, key=key, role=role, extra_keys=extra_keys,
+                                        timeout_s=timeout_s, route_to=target["id"])
+                    if routed.get("type") != "refused":
+                        routed.update(routed_from=p["name"], routed="auto", answered_by_id=target["id"])
+                        return routed
+                route = {"department_id": target["id"], "department": target["name"], "allowed": allowed}
+                if not allowed:
+                    text += f" (You don't have access to the {target['name']} assistant; ask your admin.)"
+        return {**base, "type": "refused", "text": text, "belongs_to": verdict.get("belongs_to"), "route": route}
     rewritten = verdict.get("question") or question
 
     if verdict.get("kind") == "knowledge" or not p["scope"]:

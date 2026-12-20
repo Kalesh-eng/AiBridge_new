@@ -41,6 +41,7 @@ ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS feedback smallint;
 ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS feedback_note text;
 ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS feedback_at timestamptz;
 CREATE INDEX IF NOT EXISTS chat_history_trace ON public.chat_history (trace_id);
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS routed_from varchar;
 CREATE TABLE IF NOT EXISTS public.chat_history_settings (
     workspace_id varchar PRIMARY KEY, retention_days integer NOT NULL, updated_by varchar,
     updated_at timestamptz DEFAULT now());
@@ -123,8 +124,10 @@ def record(workspace_id: str, key: str, user: Any, question: str, reply: Dict[st
                    else "no_documents" if reply.get("no_documents") else "answered")
         if conversation_id == "new":
             conversation = str(uuid.uuid4())
-        elif conversation_id and _owns(conversation_id, key, workspace_id, department_id):
-            conversation = conversation_id
+        elif conversation_id and _owns(conversation_id, key, workspace_id,
+                                       None if reply.get("routed_from") else department_id,
+                                       any_department=bool(reply.get("routed_from"))):
+            conversation = conversation_id  # a routed answer stays in the chat it was asked from
         else:
             prev = recent_turns(key, workspace_id, department_id, 1)
             conversation = prev[-1]["conversation_id"] if prev else str(uuid.uuid4())
@@ -133,14 +136,14 @@ def record(workspace_id: str, key: str, user: Any, question: str, reply: Dict[st
             cur.execute(
                 "INSERT INTO public.chat_history (workspace_id, conversation_id, user_key, user_email, channel, "
                 "department_id, department_name, question, answer, outcome, belongs_to, terms_used, sql, sources, "
-                "seconds, rewritten, edited_from, trace_id, workflow_id) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "seconds, rewritten, edited_from, trace_id, workflow_id, routed_from) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (workspace_id, conversation, key, _email(user) or key,
                  channel, department_id, reply.get("department"), mask(question)[:4000],
                  (mask(reply.get("text")) or "")[:8000], outcome, reply.get("belongs_to"),
                  json.dumps(reply.get("terms_used") or []), mask(reply.get("sql")), json.dumps(sources),
                  round(float(seconds), 1), mask(reply.get("rewritten")), edited_from, reply.get("trace_id"),
-                 reply.get("workflow_id")))
+                 reply.get("workflow_id"), reply.get("routed_from")))
             row = cur.fetchone()
         _note_masking(question, reply.get("department"))
         _maybe_purge()
@@ -193,18 +196,19 @@ def recent_turns(key: str, workspace_id: str, department_id: Optional[str], n: i
     # a department switch in between ends the conversation
     with _store().cursor() as cur:
         cur.execute("SELECT department_id FROM public.chat_history WHERE user_key=%s AND workspace_id=%s "
-                    "ORDER BY at DESC, id DESC LIMIT 1", (key, workspace_id))
+                    "AND routed_from IS NULL ORDER BY at DESC, id DESC LIMIT 1", (key, workspace_id))
         last = cur.fetchone()
     if last and (last["department_id"] if isinstance(last, dict) else last[0]) != department_id:
         return []
     return list(reversed(rows))
 
 
-def _owns(conversation_id: str, key: str, workspace_id: str, department_id: Optional[str]) -> bool:
+def _owns(conversation_id: str, key: str, workspace_id: str, department_id: Optional[str],
+          any_department: bool = False) -> bool:
     with _store().cursor() as cur:
         cur.execute("SELECT 1 FROM public.chat_history WHERE conversation_id=%s AND user_key=%s AND workspace_id=%s "
-                    "AND department_id IS NOT DISTINCT FROM %s LIMIT 1",
-                    (conversation_id, key, workspace_id, department_id))
+                    + ("" if any_department else "AND department_id IS NOT DISTINCT FROM %s ") + "LIMIT 1",
+                    (conversation_id, key, workspace_id) + (() if any_department else (department_id,)))
         return cur.fetchone() is not None
 
 
@@ -264,7 +268,7 @@ def mine(key_list: List[str], workspace_id: str, limit: int = 100) -> List[Dict[
     if not key_list:
         return []
     return _rows("SELECT id, at, conversation_id, channel, department_id, department_name, question, answer, outcome, "
-                 "belongs_to, terms_used, sources, seconds, rewritten, superseded, edited_from, feedback "
+                 "belongs_to, terms_used, sources, seconds, rewritten, superseded, edited_from, feedback, routed_from "
                  "FROM public.chat_history "
                  "WHERE workspace_id=%s AND user_key = ANY(%s) ORDER BY at DESC, id DESC LIMIT %s",
                  (workspace_id, list(key_list), min(int(limit), 500)))
@@ -309,6 +313,7 @@ def insights(workspace_id: str, days: int = 30) -> Dict[str, Any]:
                      f"COUNT(*) FILTER (WHERE outcome='refused') AS refused, "
                      f"COUNT(*) FILTER (WHERE outcome IN ('error','no_documents')) AS unanswered, "
                      f"COUNT(*) FILTER (WHERE edited_from IS NOT NULL) AS edited, "
+                     f"COUNT(*) FILTER (WHERE routed_from IS NOT NULL) AS routed_in, "
                      f"ROUND(AVG(seconds)::numeric, 1) AS avg_seconds, COUNT(DISTINCT COALESCE(user_email, user_key)) AS people "
                      f"{base} GROUP BY department_name ORDER BY chats DESC", d)
     for r in per_dept:

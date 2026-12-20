@@ -105,3 +105,28 @@ Every question to a department assistant is saved (`departments/history.py`, tab
   optional `conversation_id` ("new" starts a fresh chat) and `edit_of` (history id of the question it replaces).
 - Tests: `tests/test_chat_history.py`.
 
+## Routing to the right department
+
+When a question belongs to another department (the gatekeeper names it), what happens is set on the
+Departments tab, **When a question belongs to another department** (`dept_settings.routing_mode`):
+
+| Setting | What the person sees |
+|---|---|
+| **Offer a button** (`suggest`, default) | "Sorry… the Fixed Deposits team's assistant can help" + **Ask the Fixed Deposits assistant →** (one click answers it there) and "or switch to Fixed Deposits". Telegram: "Reply *go* to ask the Fixed Deposits assistant." |
+| **Answer it there automatically** (`auto`) | The answer, labelled "↪ Answered by the Fixed Deposits assistant. You're still with Loans." |
+| **Just say which team can help** (`off`) | The refusal only, as before |
+
+- **Only to departments the person may use** (the same list they can pick from). Otherwise they get the
+  refusal plus "(You don't have access to the Fixed Deposits assistant; ask your admin.)", no button, and
+  `route_to` for that department is refused (403) even if sent by hand.
+- The routed question is answered with **that department's** meanings, data limits and documents, as if asked
+  there. Nothing from the person's own conversation is passed across, and the routed answer doesn't become
+  context for their own department's follow-ups. Their own department stays selected.
+- Routed answers stay in the chat they were asked from, are saved with `routed_from`, and show as
+  "↪ from Loans" in Conversations ("Routed in" per department). Routing never happens twice for one question.
+- API: `POST /departments/ask {question, route_to}`, `POST /departments/{id}/try {question, route_to}`,
+  `PUT /departments/settings {routing_mode: suggest | auto | off}`.
+- Whole-business roles now only accept real access levels (admin, management, compliance, analyst); a typo is
+  refused instead of locking admins out.
+- Tests: `tests/test_routing.py`.
+

@@ -36,6 +36,7 @@ function ChatRow({ c }) {
         <span style={{ flex: 1, color: c.superseded ? '#9CA3AF' : undefined }}>{c.question}
           {c.superseded && <span title="The person edited this question; the edited version replaced it" style={{ fontSize: 10, marginLeft: 6, color: '#6B7280' }}>✏️ edited away</span>}
           {c.edited_from && <span title="An edited version of an earlier question" style={{ fontSize: 10, marginLeft: 6, color: '#185FA5' }}>✏️ edited</span>}
+          {c.routed_from && <span title="Asked in another department and answered here" style={{ fontSize: 10, marginLeft: 6, color: '#7C3AED' }}>↪ from {c.routed_from}</span>}
         </span>
         <span style={{ color: o.fg, fontWeight: 600, whiteSpace: 'nowrap' }}>{o.icon} {o.text}{c.belongs_to ? ` → ${c.belongs_to}` : ''}</span>
         <span style={{ color: '#9CA3AF', whiteSpace: 'nowrap', width: 48, textAlign: 'right' }}>{c.seconds != null ? `${Math.round(c.seconds)}s` : ''}</span>
@@ -119,7 +120,7 @@ export default function ConversationsTab() {
             <div style={label}>By department</div>
             {ins.departments.length === 0 ? <div style={{ fontSize: 12, color: '#9CA3AF' }}>No chats in this period.</div> : (
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                <thead><tr style={{ color: '#6B7280', textAlign: 'left' }}>{['Department', 'Questions', 'Answered', 'Refused', "Couldn't", 'Avg time', 'People'].map(h => <th key={h} style={{ padding: '4px 6px', fontWeight: 600 }}>{h}</th>)}</tr></thead>
+                <thead><tr style={{ color: '#6B7280', textAlign: 'left' }}>{['Department', 'Questions', 'Answered', 'Refused', "Couldn't", 'Routed in', 'Avg time', 'People'].map(h => <th key={h} style={{ padding: '4px 6px', fontWeight: 600 }}>{h}</th>)}</tr></thead>
                 <tbody>{ins.departments.map(d => (
                   <tr key={d.department_name || 'x'} style={{ borderTop: '1px solid #F3F4F6' }}>
                     <td style={{ padding: '5px 6px', fontWeight: 600 }}>{d.department_name || '—'}</td>
@@ -127,6 +128,7 @@ export default function ConversationsTab() {
                     <td style={{ padding: '5px 6px', color: '#15803D' }}>{d.answered}</td>
                     <td style={{ padding: '5px 6px', color: '#B45309' }}>{d.refused}</td>
                     <td style={{ padding: '5px 6px', color: '#B91C1C' }}>{d.unanswered}</td>
+                    <td style={{ padding: '5px 6px', color: '#7C3AED' }}>{d.routed_in || 0}</td>
                     <td style={{ padding: '5px 6px' }}>{d.avg_seconds != null ? `${d.avg_seconds}s` : '—'}</td>
                     <td style={{ padding: '5px 6px' }}>{d.people}</td>
                   </tr>

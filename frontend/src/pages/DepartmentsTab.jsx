@@ -53,7 +53,7 @@ function Rows({ rows, setRows, fields }) {
 }
 
 // ─────────────────────────────────────────────────────── try it live
-function Answer({ a }) {
+function Answer({ a, onRoute, busy }) {
   const [open, setOpen] = useState(false)
   const kind = a.type === 'refused' ? { bg: '#FFFBEB', fg: '#B45309', text: '🚫 Refused' }
     : a.type === 'answer' ? { bg: '#F0FDF4', fg: '#15803D', text: '✅ Answered' }
@@ -67,10 +67,17 @@ function Answer({ a }) {
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
           <b style={{ color: kind.fg }}>{kind.text}</b>
           {a.belongs_to && <span style={{ fontSize: 11 }}>→ points to <b>{a.belongs_to}</b></span>}
+          {a.routed_from && <span style={{ fontSize: 11, color: '#7C3AED' }}>↪ answered by <b>{a.department}</b>{a.routed === 'auto' ? ' (automatically)' : ''}</span>}
           {(a.terms_used || []).length > 0 && <span style={{ fontSize: 11, color: '#4B5563' }}>· meaning used: <b>{a.terms_used.join(', ')}</b></span>}
           <span style={{ marginLeft: 'auto', fontSize: 11, color: '#9CA3AF' }}>{a.seconds}s</span>
         </div>
         <div style={{ whiteSpace: 'pre-wrap', color: '#111827' }}>🤖 {a.text || '(no text)'}</div>
+        {a.type === 'refused' && a.route?.allowed && onRoute && (
+          <button disabled={busy} onClick={onRoute} style={{ marginTop: 6, fontSize: 11, padding: '4px 10px', border: 'none', background: '#7C3AED', color: '#fff', borderRadius: 6, cursor: busy ? 'default' : 'pointer', fontWeight: 600 }}>
+            Ask the {a.route.department} assistant →
+          </button>
+        )}
+        {a.type === 'refused' && a.route && !a.route.allowed && <div style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }}>This person can't use the {a.route.department} assistant, so no button is offered.</div>}
         {(a.sources || []).length > 0 && (
           <div style={{ marginTop: 6, fontSize: 11, color: '#4B5563' }}>📄 From its documents: {a.sources.map(x => `[${x.n}] ${x.title}`).join(' · ')}</div>
         )}
@@ -111,12 +118,12 @@ function TryIt({ dept, suggestions, engineRunning }) {
     return () => clearInterval(t)
   }, [busy])
 
-  const ask = async (question) => {
+  const ask = async (question, routeTo) => {
     const text = (question ?? q).trim()
     if (!text || busy) return
     setBusy(text); setSecs(0); setQ('')
     try {
-      const { data } = await api.post(`/departments/${dept.id}/try`, { question: text })
+      const { data } = await api.post(`/departments/${dept.id}/try`, { question: text, route_to: routeTo || null })
       setHistory(h => [{ ...data, question: text }, ...h])
     } catch (e) {
       setHistory(h => [{ type: 'error', text: err(e), question: text }, ...h])
@@ -158,7 +165,7 @@ function TryIt({ dept, suggestions, engineRunning }) {
           </div>
         </div>
       )}
-      <div style={{ marginTop: busy ? 0 : 10 }}>{history.map((a, i) => <Answer key={history.length - i} a={a} />)}</div>
+      <div style={{ marginTop: busy ? 0 : 10 }}>{history.map((a, i) => <Answer key={history.length - i} a={a} busy={!!busy} onRoute={() => ask(a.question, a.route.department_id)} />)}</div>
     </div>
   )
 }
@@ -285,12 +292,14 @@ export default function DepartmentsTab({ connectors }) {
   const [samples, setSamples] = useState({ loaded: [], available: [], suggestions: {}, engine_running: true })
   const [sampleBusy, setSampleBusy] = useState('')
   const [withDocs, setWithDocs] = useState(true)
+  const [routing, setRouting] = useState('suggest')
 
   const load = useCallback(async () => {
     try {
       const { data } = await api.get('/departments')
       setData(data)
       setRoles((data.whole_business_roles || []).join(', '))
+      setRouting(data.routing_mode || 'suggest')
     } catch (e) { setMsg('⚠ ' + err(e)) }
   }, [])
   const loadSamples = useCallback(() => api.get('/departments/samples').then(r => setSamples(r.data)).catch(() => {}), [])
@@ -334,6 +343,15 @@ export default function DepartmentsTab({ connectors }) {
     } catch (e) { setMsg('⚠ ' + err(e)) }
     setSampleBusy('')
   }
+  const saveRouting = async (mode) => {
+    setRouting(mode)
+    try {
+      await api.put('/departments/settings', { routing_mode: mode })
+      setMsg({ suggest: '✓ Questions for another department now offer a button to ask it there',
+        auto: '✓ Questions for another department are now answered there automatically',
+        off: '✓ Questions for another department now just say which team can help' }[mode])
+    } catch (e) { setMsg('⚠ ' + err(e)); load() }
+  }
   const saveRoles = async () => {
     try {
       await api.put('/departments/settings', { whole_business_roles: roles.split(',').map(s => s.trim()).filter(Boolean) })
@@ -366,6 +384,16 @@ export default function DepartmentsTab({ connectors }) {
           <span style={{ fontSize: 12, color: '#374151' }}>Roles that can use the <b>whole-business</b> assistant:</span>
           <input style={{ ...input, width: 220 }} value={roles} onChange={e => setRoles(e.target.value)} />
           <button style={ghost} onClick={saveRoles}>Save</button>
+          <span style={{ fontSize: 11, color: '#9CA3AF' }}>admin, management, compliance or analyst</span>
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12, color: '#374151' }}>When a question belongs to <b>another department</b>:</span>
+          <select style={input} value={routing} onChange={e => saveRouting(e.target.value)}>
+            <option value="suggest">Offer a button to ask that department</option>
+            <option value="auto">Answer it there automatically</option>
+            <option value="off">Just say which team can help</option>
+          </select>
+          <span style={{ fontSize: 11, color: '#9CA3AF' }}>only to departments the person may use</span>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 12, color: '#374151' }}>Try with a <b>sample business</b>:</span>

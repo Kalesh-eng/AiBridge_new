@@ -71,7 +71,8 @@ class MemberIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    whole_business_roles: List[str]
+    whole_business_roles: Optional[List[str]] = None
+    routing_mode: Optional[str] = None  # suggest | auto | off
 
 
 class ProposeIn(BaseModel):
@@ -86,6 +87,7 @@ class AskIn(BaseModel):
     question: str
     conversation_id: Optional[str] = None  # continue this chat ("new" = start a fresh one)
     edit_of: Optional[int] = None  # history id of one of my earlier questions that this one replaces
+    route_to: Optional[str] = None  # answer this one question as that department (one the person may use)
 
 
 @router.get("")
@@ -94,6 +96,7 @@ async def list_all(user=Depends(get_current_user)):
     return {"departments": await asyncio.to_thread(store.list_departments, ws),
             "members": await asyncio.to_thread(store.members, ws),
             "whole_business_roles": await asyncio.to_thread(store.whole_business_roles, ws),
+            "routing_mode": await asyncio.to_thread(store.routing_mode, ws),
             "role": assistant.role_of(user)}
 
 
@@ -140,7 +143,8 @@ async def ask(body: AskIn, user=Depends(get_current_user)):
         raise HTTPException(400, "Ask a question.")
     ws = await asyncio.to_thread(_ws, user)
     try:
-        return await assistant.ask(ws, user, body.question, conversation_id=body.conversation_id, edit_of=body.edit_of)
+        return await assistant.ask(ws, user, body.question, conversation_id=body.conversation_id, edit_of=body.edit_of,
+                                   route_to=body.route_to)
     except PermissionError as exc:
         raise HTTPException(403, str(exc))
 
@@ -149,8 +153,15 @@ async def ask(body: AskIn, user=Depends(get_current_user)):
 async def settings(body: SettingsIn, user=Depends(get_current_user)):
     _admin(user)
     ws = await asyncio.to_thread(_ws, user)
-    return {"whole_business_roles": await asyncio.to_thread(store.set_whole_business_roles, ws,
-                                                             body.whole_business_roles)}
+    try:
+        if body.whole_business_roles is not None:
+            await asyncio.to_thread(store.set_whole_business_roles, ws, body.whole_business_roles)
+        if body.routing_mode is not None:
+            await asyncio.to_thread(store.set_routing_mode, ws, body.routing_mode)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"whole_business_roles": await asyncio.to_thread(store.whole_business_roles, ws),
+            "routing_mode": await asyncio.to_thread(store.routing_mode, ws)}
 
 
 @router.post("/members")
@@ -295,6 +306,7 @@ async def history_settings(body: RetentionIn, user=Depends(get_current_user)):
 # ------------------------------------------------------------ try it live (Departments tab)
 class TryIn(BaseModel):
     question: str
+    route_to: Optional[str] = None
 
 
 @router.get("/samples")
@@ -339,7 +351,11 @@ async def try_department(dept_id: str, body: TryIn, user=Depends(get_current_use
     key = "try:" + assistant.user_key(user)
     await asyncio.to_thread(store.set_current, key, d["workspace_id"], dept_id, False)
     t0 = time.time()
-    reply = await assistant.ask(d["workspace_id"], user, body.question, key=key, role=assistant.role_of(user))
+    try:
+        reply = await assistant.ask(d["workspace_id"], user, body.question, key=key, role=assistant.role_of(user),
+                                    route_to=body.route_to)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
     return {**reply, "seconds": round(time.time() - t0, 1)}
 
 

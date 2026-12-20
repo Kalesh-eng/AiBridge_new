@@ -74,6 +74,7 @@ class MessageRouter:
         self._user_pipelines: dict = {}
         self._warned_open = False
         self._picking: set = set()  # chats that were just asked which department they belong to
+        self._routes: dict = {}  # chat -> (department id, name, question) offered after a refusal ("go")
 
         # Global fallback pipeline (from .env)
         self.default_pipeline_id = os.getenv("AIBRIDGE_DEFAULT_PIPELINE_ID", "")
@@ -159,6 +160,14 @@ class MessageRouter:
 
         # /timezone [city | country | Area/City | +05:30]
         low = text.lower()
+
+        # "go" after a refusal that offered another department: ask it there (one question only)
+        if msg.user_id in self._routes and low.strip(".! ") in ("go", "/go", "yes", "y", "ok", "sure"):
+            dept_id, _name, question = self._routes.pop(msg.user_id)
+            ws = self._dept_workspace()
+            if ws:
+                await self._department_answer(agent, msg, ws, question, "en", route_to=dept_id)
+                return True
         if low == "/timezone" or low.startswith("/timezone ") or low.startswith("my timezone is "):
             arg = text.split(" ", 1)[1].strip() if " " in text else ""
             if low.startswith("my timezone is "):
@@ -340,6 +349,7 @@ class MessageRouter:
             if msg.user_id in self._picking:
                 if await self._pick_department(agent, msg, ws, msg.text.strip(), quiet_fail=True):
                     return
+            self._routes.pop(msg.user_id, None)  # any other message ends the offer
             await self._department_answer(agent, msg, ws, english_query, detected_lang)
             return
 
@@ -455,11 +465,17 @@ class MessageRouter:
                                               "Switch any time with /department")
         return True
 
-    async def _department_answer(self, agent, msg: IncomingMessage, ws: str, question: str, lang: str) -> None:
+    async def _department_answer(self, agent, msg: IncomingMessage, ws: str, question: str, lang: str,
+                                 route_to: str = None) -> None:
         from departments import assistant as dassist
         user = self._dept_user(msg)
         await agent.send_message(msg.user_id, "🔎 …")
-        res = await dassist.ask(ws, user, question, key=user["id"], role=user["role"], extra_keys=[user["id"]])
+        try:
+            res = await dassist.ask(ws, user, question, key=user["id"], role=user["role"], extra_keys=[user["id"]],
+                                    route_to=route_to)
+        except PermissionError as exc:
+            await agent.send_message(msg.user_id, str(exc))
+            return
         if res["type"] == "need_department":
             self._picking.add(msg.user_id)
             await self._reply(agent, msg.user_id, res["text"], lang)
@@ -468,6 +484,12 @@ class MessageRouter:
             await agent.send_error(msg.user_id, res["text"])
             return
         text = res.get("text") or "No answer found."
+        route = res.get("route") or {}
+        if res["type"] == "refused" and route.get("allowed"):
+            self._routes[msg.user_id] = (route["department_id"], route["department"], question)
+            text += f"\n\nReply *go* to ask the {route['department']} assistant."
+        if res.get("routed_from"):
+            text = f"↪ _Answered by the {res.get('department')} assistant_\n\n" + text
         if res.get("sources"):
             text += "\n\n" + "\n".join(f"[{s['n']}] {s['title']}" for s in res["sources"][:5])
         await self._reply(agent, msg.user_id, text, lang)

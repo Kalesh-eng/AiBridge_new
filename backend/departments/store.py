@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS public.dept_current (
 CREATE TABLE IF NOT EXISTS public.dept_settings (
     workspace_id varchar PRIMARY KEY, whole_business_roles jsonb NOT NULL DEFAULT '["admin", "management"]',
     updated_at timestamp DEFAULT NOW());
+ALTER TABLE public.dept_settings ADD COLUMN IF NOT EXISTS routing_mode varchar NOT NULL DEFAULT 'suggest';
 """
 
 DEFAULT_WHOLE_ROLES = ["admin", "management"]
@@ -298,9 +299,41 @@ def whole_business_roles(workspace_id: str) -> List[str]:
     return list(row["whole_business_roles"]) if row else list(DEFAULT_WHOLE_ROLES)
 
 
+ROUTING_MODES = ("suggest", "auto", "off")
+
+
+def routing_mode(workspace_id: str) -> str:
+    """What happens when a question belongs to another department the person may use:
+    suggest = offer a button to ask it there (default), auto = answer it there straight away, off = just say who."""
+    ensure_tables()
+    with _store().cursor() as cur:
+        cur.execute("SELECT routing_mode FROM public.dept_settings WHERE workspace_id=%s", (workspace_id,))
+        row = cur.fetchone()
+    mode = (row["routing_mode"] if row else None) or "suggest"
+    return mode if mode in ROUTING_MODES else "suggest"
+
+
+def set_routing_mode(workspace_id: str, mode: str) -> str:
+    if mode not in ROUTING_MODES:
+        raise ValueError(f"routing must be one of {', '.join(ROUTING_MODES)}")
+    ensure_tables()
+    with _store().cursor() as cur:
+        cur.execute("INSERT INTO public.dept_settings (workspace_id, routing_mode) VALUES (%s,%s) "
+                    "ON CONFLICT (workspace_id) DO UPDATE SET routing_mode=EXCLUDED.routing_mode, updated_at=NOW()",
+                    (workspace_id, mode))
+    return mode
+
+
 def set_whole_business_roles(workspace_id: str, roles: List[str]) -> List[str]:
     ensure_tables()
     clean = sorted({str(r).strip().lower() for r in roles or [] if str(r).strip()})
+    try:
+        from privacy.policy import ROLES
+    except Exception:
+        ROLES = ("admin", "management", "compliance", "analyst")
+    unknown = [r for r in clean if r not in ROLES]
+    if unknown:  # a typo here could lock everyone, admins included, out of the whole-business assistant
+        raise ValueError(f"Unknown role(s): {', '.join(unknown)}. Use: {', '.join(ROLES)}.")
     with _store().cursor() as cur:
         cur.execute("INSERT INTO public.dept_settings (workspace_id, whole_business_roles) VALUES (%s,%s) "
                     "ON CONFLICT (workspace_id) DO UPDATE SET whole_business_roles=EXCLUDED.whole_business_roles, "
