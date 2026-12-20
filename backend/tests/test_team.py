@@ -341,3 +341,44 @@ def test_all_accounts_page(team, env):
     assert team.post(f"/team/accounts/{OWNER}/remove").status_code == 400
     assert team.post("/team/accounts/nobody/off").status_code == 404
     assert team.post(f"/team/accounts/{c['id']}/explode").status_code == 404
+
+
+def test_how_people_joined_and_moving_a_self_sign_up_in(team, env):
+    """The All accounts page says how everyone got in; someone who signed up on their own can be moved in."""
+    from team import store
+    from knowledge.store import workspace_of
+    from departments import store as dstore
+    # two people who used Sign up without an invite: each got their own empty business
+    db(env, "INSERT INTO public.users (id, email, full_name, password) VALUES ('solo-1','solo1@gmail.test','Solo One','x'),"
+            "('solo-2','solo2@gmail.test','Solo Two','x')")
+    db(env, "INSERT INTO public.workspaces (id, owner_id, name) VALUES ('ws-solo1','solo-1','Solo One''s Workspace'),"
+            "('ws-solo2','solo-2','Solo Two''s Workspace')")
+    dstore.save_department("ws-solo2", "Their own dept", "x")  # solo-2 already built something
+
+    r = team.get("/team/accounts").json()
+    how = {a["email"]: a["joined"] for a in r["accounts"]}
+    assert how["kalesh@example.com"] == "first"
+    assert how["solo1@gmail.test"] == "self" and how["boss@otherco.test"] == "self"
+    assert how["asha@demobank.test"] == "invited" or "asha@demobank.test" not in how
+    assert how["trial@bigbank.test"] == "invited"
+    assert how["loans@demobank.test"] == "demo"
+    assert how["new@demobank.test"] == "added"
+    assert how["cio@citybank.test"] == "client"
+    assert {a["email"]: a for a in r["accounts"]}["trial@bigbank.test"]["joined_by"] == "kalesh@example.com"
+    assert "joined_labels" in r and isinstance(r["invites"], list)
+
+    loans = db(env, "SELECT id FROM public.dept_departments WHERE name='Loans' AND workspace_id='ws-bank'")[0][0]
+    ok = team.post("/team/accounts/solo-1/move-to-my-business", json={"role": "analyst", "department_ids": [loans]})
+    assert ok.status_code == 200, ok.text
+    assert workspace_of(Who("solo-1", "solo1@gmail.test")) == "ws-bank"
+    assert dstore.departments_of("ws-bank", ["solo1@gmail.test"]) == [loans]
+    assert db(env, "SELECT owner_id FROM public.workspaces WHERE id='ws-solo1'")[0][0] == "retired:solo-1"  # kept
+    after = team.get("/team/accounts").json()
+    assert {a["email"]: a["joined"] for a in after["accounts"]}["solo1@gmail.test"] == "moved"
+    assert "Solo One's Workspace" not in {b["name"] for b in after["businesses"]}
+    assert "solo1@gmail.test" in [m["email"] for m in team.get("/team/members").json()["members"]]
+
+    refused = team.post("/team/accounts/solo-2/move-to-my-business", json={"role": "analyst"})
+    assert refused.status_code == 400 and "departments" in refused.json()["detail"]
+    assert team.post(f"/team/accounts/{OWNER}/move-to-my-business", json={}).status_code == 400
+    assert team.post("/team/accounts/solo-1/move-to-my-business", json={}).status_code == 400  # already moved

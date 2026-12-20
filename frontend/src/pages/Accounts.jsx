@@ -20,6 +20,10 @@ const STATUS = {
   removed:     ['Removed', '#374151', '#E5E7EB'],
   no_business: ['No business', '#6b7280', '#F3F4F6'],
 }
+const JOIN_STYLE = {
+  first: ['#7C3AED', '#F3E8FF', '⭐'], self: ['#B45309', '#FEF3C7', '🙋'], invited: ['#1D4ED8', '#DBEAFE', '✉️'],
+  added: ['#0F766E', '#CCFBF1', '➕'], demo: ['#6b7280', '#F3F4F6', '✨'], client: ['#BE185D', '#FCE7F3', '🏢'],
+}
 const pill = ([t, c, b]) => <span style={{ fontSize: 10, fontWeight: 700, color: c, background: b, padding: '2px 8px', borderRadius: 10, whiteSpace: 'nowrap' }}>{t}</span>
 
 function ago(iso) {
@@ -42,6 +46,8 @@ export default function Accounts() {
   const [q, setQ] = useState('')
   const [statusF, setStatusF] = useState('')
   const [bizF, setBizF] = useState('')
+  const [joinF, setJoinF] = useState('')
+  const [moving, setMoving] = useState(null)  // { a, role, department_ids }
   const [form, setForm] = useState({ mode: 'mine', email: '', full_name: '', role: 'analyst', business_name: '', access_until: '', department_ids: [] })
   const [formKey, setFormKey] = useState(0)
 
@@ -57,8 +63,8 @@ export default function Accounts() {
   const accounts = data?.accounts || []
   const shown = useMemo(() => accounts.filter(a =>
     (!q || `${a.email} ${a.full_name} ${a.business || ''}`.toLowerCase().includes(q.toLowerCase())) &&
-    (statusF ? a.status === statusF : a.status !== 'removed') &&
-    (!bizF || (bizF === 'yours' ? a.your_business : bizF === 'others' ? !a.your_business : a.business_id === bizF))), [accounts, q, statusF, bizF])
+    (statusF ? a.status === statusF : a.status !== 'removed') && (!joinF || a.joined === joinF) &&
+    (!bizF || (bizF === 'yours' ? a.your_business : bizF === 'others' ? !a.your_business : a.business_id === bizF))), [accounts, q, statusF, bizF, joinF])
   const count = s => accounts.filter(a => a.status === s).length
 
   const submit = async () => {
@@ -75,6 +81,15 @@ export default function Accounts() {
       load()
     } catch (e) { setError(getErrorMessage(e)) }
     setBusy(false)
+  }
+
+  const moveIn = async () => {
+    setError('')
+    try {
+      await api.post(`/team/accounts/${moving.a.id}/move-to-my-business`, { role: moving.role, department_ids: moving.department_ids })
+      flash(`${moving.a.email} is now in your business as ${LEVELS[moving.role].label}. Their password is unchanged.`)
+      setMoving(null); load()
+    } catch (e) { setError(getErrorMessage(e)) }
   }
 
   const act = async (a, action) => {
@@ -142,6 +157,30 @@ export default function Accounts() {
         </>}
       </div>
 
+      {moving && (
+        <div style={{ ...card, borderColor: '#93C5FD', background: '#EFF6FF' }} data-help="move-in">
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>Move {moving.a.email} into your business</div>
+          <div style={{ ...small, marginBottom: 10 }}>They signed up on their own, so they have a separate, empty business. After the move they work in yours with the access you choose, and keep their password. Their empty business is retired (kept, not deleted). If it already has connectors, departments or documents, the move is refused so nothing is lost.</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <select style={input} value={moving.role} onChange={e => setMoving({ ...moving, role: e.target.value })}>
+              {Object.entries(LEVELS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+            <span style={small}>{LEVELS[moving.role].text}</span>
+          </div>
+          {departments.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8, alignItems: 'center' }}>
+            <span style={small}>Departments:</span>
+            {departments.map(d => { const on = moving.department_ids.includes(d.id); return (
+              <span key={d.id} onClick={() => setMoving({ ...moving, department_ids: on ? moving.department_ids.filter(x => x !== d.id) : [...moving.department_ids, d.id] })}
+                style={{ fontSize: 11, padding: '3px 9px', borderRadius: 12, cursor: 'pointer', border: `1px solid ${on ? '#185FA5' : '#d1d5db'}`,
+                  background: on ? '#E6F1FB' : '#fff', color: on ? '#185FA5' : '#555' }}>{on ? '✓ ' : ''}{d.name}</span>) })}
+          </div>}
+          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+            <button style={{ ...btn(), padding: '7px 12px', fontSize: 12 }} onClick={moveIn}>Move into my business</button>
+            <button style={btn('#fff', '#333')} onClick={() => setMoving(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+
       <div style={card} data-help="accounts-list">
         <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <input style={{ ...input, width: 240 }} placeholder="🔍 Search name, email or business" value={q} onChange={e => setQ(e.target.value)} />
@@ -153,12 +192,16 @@ export default function Accounts() {
             <option value="">Every business</option><option value="yours">Only my business</option><option value="others">Other businesses</option>
             {(data?.businesses || []).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
           </select>
+          <select style={input} value={joinF} onChange={e => setJoinF(e.target.value)} data-help="joined-filter">
+            <option value="">However they joined</option>
+            {Object.entries(data?.joined_labels || {}).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
           <span style={small}>{shown.length} shown</span>
         </div>
         {!data && !error && <div style={small}>Loading…</div>}
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead><tr style={{ textAlign: 'left', color: '#6b7280', fontSize: 11 }}>
-            {['Person', 'Business', 'Access', 'Status', 'Signed up', 'Last sign-in', ''].map(h => <th key={h} style={{ padding: '6px 6px', fontWeight: 600 }}>{h}</th>)}
+            {['Person', 'Business', 'How they joined', 'Access', 'Status', 'Signed up', 'Last sign-in', ''].map(h => <th key={h} style={{ padding: '6px 6px', fontWeight: 600 }}>{h}</th>)}
           </tr></thead>
           <tbody>
             {shown.map(a => {
@@ -173,6 +216,11 @@ export default function Accounts() {
                     <div>{a.business || <span style={{ color: '#aaa' }}>—</span>} {a.your_business && <span style={{ fontSize: 10, color: '#185FA5', fontWeight: 700 }}>· yours</span>}</div>
                     <div style={small}>{a.is_install_owner ? 'Owner of this AIBridge' : a.is_business_owner ? 'Business owner' : a.business ? 'Member' : ''}</div>
                   </td>
+                  <td style={{ padding: '8px 6px' }}>
+                    {(() => { const [c, b, i] = JOIN_STYLE[a.joined] || JOIN_STYLE.self; return (
+                      <span style={{ fontSize: 10.5, fontWeight: 600, color: c, background: b, padding: '2px 8px', borderRadius: 10, whiteSpace: 'nowrap' }}>{i} {a.joined_label}</span>) })()}
+                    {a.joined_by && <div style={{ ...small, marginTop: 2 }}>by {a.joined_by}</div>}
+                  </td>
                   <td style={{ padding: '8px 6px' }}><Level role={a.role} /></td>
                   <td style={{ padding: '8px 6px' }}>{pill(STATUS[a.status])}{a.access_until && a.status === 'active' && <div style={{ ...small, marginTop: 2 }}>until {nice(a.access_until)}</div>}</td>
                   <td style={{ padding: '8px 6px', ...small }}>{a.signed_up ? nice(a.signed_up.slice(0, 10)) : '—'}</td>
@@ -183,6 +231,9 @@ export default function Accounts() {
                         {a.status === 'removed'
                           ? <button style={btn('#fff', '#166534')} onClick={() => act(a, 'restore')}>Restore</button>
                           : <>
+                              {a.is_business_owner && !a.your_business && a.status === 'active' &&
+                                <button style={btn('#185FA5')} title="They join your business; their empty business is retired"
+                                  onClick={() => setMoving({ a, role: 'analyst', department_ids: [] })}>Move into my business</button>}
                               <button style={btn('#fff', '#333')} onClick={() => act(a, 'reset-password')}>Reset password</button>
                               {a.status === 'off'
                                 ? <button style={btn('#fff', '#166534')} onClick={() => act(a, 'on')}>Turn on</button>
@@ -193,11 +244,26 @@ export default function Accounts() {
                   </td>
                 </tr>)
             })}
-            {data && !shown.length && <tr><td colSpan={7} style={{ padding: 12, ...small }}>No accounts match.</td></tr>}
+            {data && !shown.length && <tr><td colSpan={8} style={{ padding: 12, ...small }}>No accounts match.</td></tr>}
           </tbody>
         </table>
         <div style={{ ...small, marginTop: 8 }}>Access levels and departments inside your business are changed on Settings → Team.</div>
       </div>
+
+      {data?.invites?.length > 0 && (
+        <div style={card} data-help="open-invites">
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>✉️ Invited, not signed up yet ({data.invites.length})</div>
+          {data.invites.map(i => (
+            <div key={i.id} style={{ display: 'flex', gap: 10, alignItems: 'center', borderTop: '1px solid #f1f5f9', padding: '7px 4px', fontSize: 12 }}>
+              <div style={{ flex: 1, fontWeight: 600 }}>{i.email}</div>
+              <Level role={i.role} />
+              <div style={{ ...small, width: 180 }}>{i.business}</div>
+              <div style={{ ...small, width: 200 }}>invited by {i.invited_by || '—'}</div>
+              <div style={{ ...small, width: 110 }}>{i.created_at ? nice(i.created_at.slice(0, 10)) : ''}</div>
+            </div>))}
+          <div style={{ ...small, marginTop: 6 }}>To cancel an invite to your business, use Settings → Team.</div>
+        </div>
+      )}
 
       {data?.businesses?.length > 0 && (
         <div style={card} data-help="businesses">

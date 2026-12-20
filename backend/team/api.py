@@ -163,6 +163,18 @@ class ReasonIn(BaseModel):
     reason: str = ""
 
 
+class MoveIn(BaseModel):
+    role: str = "analyst"
+    department_ids: List[str] = []
+    access_until: Optional[str] = None
+
+
+@router.post("/accounts/{user_id}/move-to-my-business")
+async def move_in(user_id: str, body: MoveIn, user=Depends(get_current_user)):
+    by = await asyncio.to_thread(_install_admin, user)
+    return await _run(accounts.move_to_my_business, user_id, by, body.role, body.department_ids, body.access_until)
+
+
 @router.get("/accounts")
 async def all_accounts(user=Depends(get_current_user)):
     await asyncio.to_thread(_install_admin, user)

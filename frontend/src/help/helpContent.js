@@ -447,7 +447,10 @@ export const HELP = [
       { name: 'The list', items: [
         ['Search / status / business filters', 'Find accounts by name, email or business; show only one status or one business. Removed accounts are hidden unless you choose Removed.'],
         ['Business', 'Which business the person works in; "yours" marks your own. Owner of this AIBridge, Business owner or Member.'],
+        ['How they joined', '⭐ Set up this AIBridge (the first account) · 🙋 Signed up on their own (only possible with open sign-up; they got their own sandbox) · ✉️ Accepted an invite · ➕ Added by an admin · ✨ Demo user · 🏢 Client business made by an admin · Signed up, moved in by an admin. "by …" shows who invited or added them. Use the filter to see one kind.'],
+        ['✉️ Invited, not signed up yet', 'Every open invite in every business, who sent it and when. Cancel invites to your business on Settings → Team.'],
         ['Last sign-in', 'When they last signed in and how many times (counted from this version on).'],
+        ['Move into my business', 'For someone who signed up on their own (they got a separate, empty business): choose their access level and departments, and they join your business with the same password. Their empty business is retired, not deleted. Refused if it already has connectors, departments or documents.'],
         ['Reset password', 'Gives a new temporary password, shown once; the old one stops working.'],
         ['Turn off / Turn on', 'Stops or allows signing in, at once, also for open sessions. Turning off a business owner makes their business unusable until turned on.'],
         ['Remove / Restore', 'Takes away all access. Nothing they made is deleted, so Restore brings everything back.'],
