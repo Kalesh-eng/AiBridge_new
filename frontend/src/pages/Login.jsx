@@ -5,6 +5,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../components/AuthContext'
+import { authAPI } from '../api/api'
 
 export default function Login() {
   const navigate           = useNavigate()
@@ -13,6 +14,25 @@ export default function Login() {
   const [password, setPassword] = useState('')
   const [loading,  setLoading]  = useState(false)
   const [error,    setError]    = useState('')
+  const [signup,   setSignup]   = useState(false)
+  const [fullName, setFullName] = useState('')
+  const [info,     setInfo]     = useState('')
+
+  const handleSignup = async () => {
+    if (!fullName.trim() || !email.trim() || password.length < 8) {
+      setError('Enter your name, email and a password of 8+ characters'); return
+    }
+    setLoading(true); setError(''); setInfo('')
+    try {
+      const r = await authAPI.signup(email.trim(), password, fullName.trim())
+      setInfo(r.data.message || 'Account created. Please sign in.')
+      setSignup(false); setPassword('')
+    } catch (e) {
+      setError(e.response?.data?.detail || 'Could not create the account')
+    }
+    setLoading(false)
+  }
+  const submit = () => (signup ? handleSignup() : handleLogin())
 
   const handleLogin = async () => {
     if (!email.trim() || !password.trim()) { setError('Please enter email and password'); return }
@@ -99,10 +119,26 @@ export default function Login() {
       {/* ── RIGHT: Form ── */}
       <div style={styles.panel}>
         <div style={{ width: '100%', maxWidth: 340 }}>
-          <h2 style={styles.formH2}>Sign in</h2>
+          <h2 style={styles.formH2}>{signup ? 'Create account' : 'Sign in'}</h2>
           <p style={{ fontSize: 13.5, color: '#5B6B76', margin: '0 0 32px' }}>
-            Welcome back to your workspace.
+            {signup ? 'Invited by your company? Use the email they invited, and you join their business.'
+                    : 'Welcome back to your workspace.'}
           </p>
+
+          {info && (
+            <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8,
+              padding: '10px 14px', fontSize: 13, color: '#166534', marginBottom: 20 }}>
+              {info}
+            </div>
+          )}
+
+          {signup && (
+            <div style={{ marginBottom: 18 }}>
+              <label style={styles.lbl}>Full name</label>
+              <input className="li" type="text" placeholder="Your name"
+                value={fullName} onChange={e => setFullName(e.target.value)} style={styles.input} />
+            </div>
+          )}
 
           {error && (
             <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 8,
@@ -115,7 +151,7 @@ export default function Login() {
             <label style={styles.lbl}>Email</label>
             <input className="li" type="text" placeholder="name@company.com"
               value={email} onChange={e => setEmail(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') handleLogin() }}
+              onKeyDown={e => { if (e.key === 'Enter') submit() }}
               style={styles.input} />
           </div>
 
@@ -123,25 +159,26 @@ export default function Login() {
             <label style={styles.lbl}>Password</label>
             <input className="li" type="password" placeholder="Enter your password"
               value={password} onChange={e => setPassword(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') handleLogin() }}
+              onKeyDown={e => { if (e.key === 'Enter') submit() }}
               style={styles.input} />
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', margin: '-4px 0 22px' }}>
+          <div style={{ display: signup ? 'none' : 'flex', justifyContent: 'flex-end', margin: '-4px 0 22px' }}>
             <a href="#" style={{ fontSize: 12.5, color: '#5B6B76', textDecoration: 'none' }}>
               Forgot password?
             </a>
           </div>
 
-          <button className="lb" onClick={handleLogin} disabled={loading}
+          <button className="lb" onClick={submit} disabled={loading}
             style={styles.btn}>
-            {loading ? 'Signing in...' : 'Sign in'}
+            {loading ? (signup ? 'Creating...' : 'Signing in...') : (signup ? 'Create account' : 'Sign in')}
           </button>
 
           <p style={{ marginTop: 20, fontSize: 13.5, color: '#5B6B76', textAlign: 'center' }}>
-            Don't have an account?{' '}
-            <a href="#" style={{ color: '#2FD6BE', textDecoration: 'none', fontWeight: 500 }}>
-              Sign up
+            {signup ? 'Already have an account?' : "Don't have an account?"}{' '}
+            <a href="#" onClick={e => { e.preventDefault(); setSignup(!signup); setError(''); setInfo('') }}
+              style={{ color: '#2FD6BE', textDecoration: 'none', fontWeight: 500 }}>
+              {signup ? 'Sign in' : 'Sign up'}
             </a>
           </p>
         </div>

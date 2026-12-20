@@ -65,7 +65,7 @@ def _out(row: Any) -> Dict[str, Any]:
 
 # -------------------------------------------------------------- workspaces
 def workspace_of(user: Any) -> str:
-    """The workspace a user works in (AIBridge: the workspace they own)."""
+    """The workspace a user works in: the one they own, else the business they're an active member of."""
     user_id = str(getattr(user, "id", "") or (user.get("id") if isinstance(user, dict) else "") or "")
     try:
         with _store().app_cursor() as cur:
@@ -73,6 +73,10 @@ def workspace_of(user: Any) -> str:
             row = cur.fetchone()
         if row:
             return str(row["id"])
+        from team import store as team_store
+        member_ws = team_store.member_workspace(user_id)
+        if member_ws:
+            return member_ws
     except Exception:
         pass
     return f"user:{user_id}"

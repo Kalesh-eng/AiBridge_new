@@ -65,6 +65,7 @@ from knowledge.api import router as knowledge_router
 from dictionary.api import router as dictionary_router
 from departments.api import router as departments_router
 from observability.api import router as observability_router, start_background as start_ai_alerts
+from team.api import router as team_router
 import dictionary
 app = FastAPI(title="AIBridge API", version="1.8.0")
 
@@ -80,6 +81,7 @@ app.include_router(knowledge_router)
 app.include_router(dictionary_router)
 app.include_router(departments_router)
 app.include_router(observability_router)
+app.include_router(team_router)
 start_ai_alerts(app)
 
 
@@ -334,9 +336,18 @@ def auth_logout(current_user=Depends(get_current_user)):
 
 @app.get("/auth/me")
 def auth_me(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
-    workspace = get_user_workspace(current_user.id, db)
+    from auth import _business_workspace
+    ws = _business_workspace(str(current_user.id), db)  # owned, or the business they were added to
+    workspace = {"id": str(ws.id), "name": ws.name, "plan": ws.plan} if ws else {}
+    try:
+        from privacy import policy
+        role = policy.role_of(current_user)
+    except Exception:
+        role = "analyst"
+    is_owner = bool(ws and str(ws.owner_id) == str(current_user.id))
     return {"id": current_user.id, "email": current_user.email,
-            "full_name": current_user.full_name, "workspace": workspace}
+            "full_name": current_user.full_name, "workspace": workspace,
+            "role": role, "is_owner": is_owner}
 
 
 # ── Connector Registry ────────────────────────────────────────────────────────

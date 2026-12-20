@@ -1,244 +1,300 @@
 /**
- * Team.jsx
- * Multi-user workspace management.
- * Invite team members, assign roles, manage access.
+ * Team.jsx — people in your business: add, invite, access level, departments, turn off, remove, passwords.
+ * Admins manage everyone; every person can change their own password here.
  */
-
 import { useState, useEffect } from 'react'
 import { useAuth } from '../components/AuthContext'
 import { PageHeader, PageBody } from '../components/Layout'
-import { Spinner, EmptyState, getErrorMessage } from '../components/ErrorBoundary'
+import { getErrorMessage } from '../components/ErrorBoundary'
 import api from '../api/api'
 
-const ROLES = [
-  { value: 'admin',   label: 'Admin',   desc: 'Full access — can manage team and all pipelines',  color: '#185FA5' },
-  { value: 'editor',  label: 'Editor',  desc: 'Can create and run pipelines, cannot manage team',  color: '#3B6D11' },
-  { value: 'viewer',  label: 'Viewer',  desc: 'Read-only — can view pipelines and charts',          color: '#854F0B' },
-]
+const LEVELS = {
+  admin:      { label: 'Admin',      color: '#7C3AED', bg: '#F3E8FF', text: 'Sets everything up, manages people, sees confidential values.' },
+  management: { label: 'Management', color: '#1D4ED8', bg: '#DBEAFE', text: 'Asks about the whole business (if allowed on the Departments tab).' },
+  compliance: { label: 'Compliance', color: '#B45309', bg: '#FEF3C7', text: 'Audits: sees the reveal log, asks across the business (if allowed).' },
+  analyst:    { label: 'Analyst',    color: '#0F766E', bg: '#CCFBF1', text: 'Asks questions only in the departments they are given.' },
+}
 
-export default function Team() {
-  const { user }     = useAuth()
-  const [members,    setMembers]    = useState([])
-  const [invites,    setInvites]    = useState([])
-  const [loading,    setLoading]    = useState(true)
-  const [email,      setEmail]      = useState('')
-  const [role,       setRole]       = useState('editor')
-  const [inviting,   setInviting]   = useState(false)
-  const [error,      setError]      = useState(null)
-  const [successMsg, setSuccessMsg] = useState(null)
+const card = { background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: 16, marginBottom: 16 }
+const input = { padding: '7px 10px', border: '1px solid #d1d5db', borderRadius: 6, fontSize: 12, fontFamily: 'inherit' }
+const btn = (bg = '#185FA5', color = '#fff') => ({ padding: '7px 12px', borderRadius: 6, border: bg === '#fff' ? '1px solid #d1d5db' : 'none',
+  background: bg, color, fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' })
+const small = { fontSize: 11, color: '#6b7280' }
 
-  useEffect(() => { loadTeam() }, [])
+function Level({ role }) {
+  const l = LEVELS[role] || LEVELS.analyst
+  return <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10, color: l.color, background: l.bg }}>{l.label}</span>
+}
 
-  const loadTeam = async () => {
-    try {
-      const r = await api.get('/team/members')
-      setMembers(r.data.members || [])
-      setInvites(r.data.invites  || [])
-    } catch (e) {
-      // Team endpoint may not exist yet — show empty state
-      setMembers([{ id: user?.id, email: user?.email, full_name: user?.full_name, role: 'admin', is_owner: true }])
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const inviteMember = async () => {
-    if (!email) { setError('Enter an email address'); return }
-    setInviting(true); setError(null)
-    try {
-      await api.post('/team/invite', { email, role })
-      setSuccessMsg(`✓ Invitation sent to ${email}`)
-      setEmail('')
-      loadTeam()
-      setTimeout(() => setSuccessMsg(null), 4000)
-    } catch (e) {
-      setError(getErrorMessage(e))
-    }
-    setInviting(false)
-  }
-
-  const removeMember = async (memberId, memberEmail) => {
-    if (!window.confirm(`Remove ${memberEmail} from the workspace?`)) return
-    try {
-      await api.delete(`/team/members/${memberId}`)
-      loadTeam()
-    } catch (e) {
-      alert(getErrorMessage(e))
-    }
-  }
-
-  const updateRole = async (memberId, newRole) => {
-    try {
-      await api.patch(`/team/members/${memberId}`, { role: newRole })
-      loadTeam()
-    } catch (e) {
-      alert(getErrorMessage(e))
-    }
-  }
-
-  const cancelInvite = async (inviteId) => {
-    try {
-      await api.delete(`/team/invites/${inviteId}`)
-      loadTeam()
-    } catch (e) {
-      alert(getErrorMessage(e))
-    }
-  }
-
-  const roleInfo = (r) => ROLES.find(x => x.value === r) || ROLES[2]
-
+function DeptPicker({ departments, value, onChange }) {
+  if (!departments.length) return <span style={small}>No departments yet (Data Governance → Departments)</span>
   return (
-    <>
-      <PageHeader
-        title="Team"
-        subtitle={`Manage who has access to ${user?.workspace?.name}`}
-      />
-      <PageBody>
-
-        {successMsg && (
-          <div style={{ background: '#EAF3DE', border: '1px solid #a7d9a0', borderRadius: 6, padding: '8px 14px', fontSize: 12, color: '#27500A', marginBottom: 14 }}>
-            {successMsg}
-          </div>
-        )}
-
-        {/* Plan info */}
-        <div style={{ background: '#E6F1FB', border: '1px solid #93c5fd', borderRadius: 8, padding: '10px 14px', marginBottom: 18, fontSize: 12, color: '#1e40af' }}>
-          <strong>Starter plan</strong> — 1 user included.
-          Upgrade to Pro for up to 5 users, or Enterprise for unlimited users.
-        </div>
-
-        {/* Invite form */}
-        <div style={card}>
-          <div style={sectionTitle}>Invite a team member</div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-            <div style={{ flex: 1, minWidth: 200 }}>
-              <label style={lbl}>Email address</label>
-              <input style={inp} type="email" value={email}
-                onChange={e => setEmail(e.target.value)}
-                placeholder="colleague@company.com"
-                onKeyDown={e => e.key === 'Enter' && inviteMember()}
-              />
-            </div>
-            <div style={{ width: 140 }}>
-              <label style={lbl}>Role</label>
-              <select style={inp} value={role} onChange={e => setRole(e.target.value)}>
-                {ROLES.map(r => (
-                  <option key={r.value} value={r.value}>{r.label}</option>
-                ))}
-              </select>
-            </div>
-            <button style={btnPrimary} onClick={inviteMember} disabled={inviting}>
-              {inviting ? <><Spinner size={12} color="#fff" /> Sending...</> : 'Send invite'}
-            </button>
-          </div>
-
-          {/* Role descriptions */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8, marginTop: 12 }}>
-            {ROLES.map(r => (
-              <div key={r.value} style={{ background: '#f9fafb', borderRadius: 6, padding: '8px 10px', border: role === r.value ? `1.5px solid ${r.color}` : '1px solid #e5e7eb' }}>
-                <div style={{ fontSize: 11, fontWeight: 600, color: r.color, marginBottom: 2 }}>{r.label}</div>
-                <div style={{ fontSize: 10, color: '#888', lineHeight: 1.4 }}>{r.desc}</div>
-              </div>
-            ))}
-          </div>
-
-          {error && (
-            <div style={{ background: '#fef2f2', border: '1px solid #fca5a5', borderRadius: 6, padding: '7px 12px', fontSize: 11, color: '#991b1b', marginTop: 10 }}>
-              {error}
-            </div>
-          )}
-        </div>
-
-        {/* Current members */}
-        <div style={sectionTitle}>Current members ({members.length})</div>
-
-        {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 30 }}><Spinner /></div>}
-
-        {members.map(m => {
-          const ri       = roleInfo(m.role)
-          const isMe     = m.email === user?.email
-          const isOwner  = m.is_owner || m.role === 'admin'
-          return (
-            <div key={m.id} style={card}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {/* Avatar */}
-                <div style={{ width: 36, height: 36, borderRadius: '50%', background: ri.color, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, fontWeight: 600, flexShrink: 0 }}>
-                  {(m.full_name || m.email || '?')[0].toUpperCase()}
-                </div>
-                {/* Info */}
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 13, fontWeight: 500, color: '#111' }}>
-                    {m.full_name || m.email}
-                    {isMe && <span style={{ fontSize: 10, color: '#888', marginLeft: 6 }}>(you)</span>}
-                  </div>
-                  <div style={{ fontSize: 11, color: '#888' }}>{m.email}</div>
-                </div>
-                {/* Role badge */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {!isMe && !m.is_owner ? (
-                    <select
-                      style={{ fontSize: 11, border: '1px solid #d1d5db', borderRadius: 5, padding: '3px 7px', color: ri.color, background: '#f9fafb' }}
-                      value={m.role}
-                      onChange={e => updateRole(m.id, e.target.value)}
-                    >
-                      {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-                    </select>
-                  ) : (
-                    <span style={{ background: '#f9fafb', border: `1px solid ${ri.color}`, color: ri.color, padding: '3px 9px', borderRadius: 20, fontSize: 10, fontWeight: 500 }}>
-                      {ri.label}{m.is_owner ? ' (Owner)' : ''}
-                    </span>
-                  )}
-                  {!isMe && !m.is_owner && (
-                    <button style={{ ...btnGhost, fontSize: 10, padding: '3px 9px', color: '#991b1b', borderColor: '#fca5a5' }}
-                      onClick={() => removeMember(m.id, m.email)}>
-                      Remove
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )
-        })}
-
-        {/* Pending invites */}
-        {invites.length > 0 && (
-          <>
-            <div style={{ ...sectionTitle, marginTop: 16 }}>
-              Pending invitations ({invites.length})
-            </div>
-            {invites.map(inv => (
-              <div key={inv.id} style={{ ...card, opacity: .8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <div style={{ width: 36, height: 36, borderRadius: '50%', background: '#e5e7eb', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14 }}>
-                    ✉
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: 13, fontWeight: 500, color: '#555' }}>{inv.email}</div>
-                    <div style={{ fontSize: 10, color: '#aaa' }}>
-                      Invited {new Date(inv.created_at).toLocaleDateString()} · Expires {new Date(inv.expires_at).toLocaleDateString()}
-                    </div>
-                  </div>
-                  <span style={{ background: '#FAEEDA', color: '#854F0B', padding: '2px 8px', borderRadius: 20, fontSize: 10, fontWeight: 500 }}>
-                    Pending · {roleInfo(inv.role).label}
-                  </span>
-                  <button style={{ ...btnGhost, fontSize: 10, padding: '3px 9px' }}
-                    onClick={() => cancelInvite(inv.id)}>
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ))}
-          </>
-        )}
-
-      </PageBody>
-    </>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+      {departments.map(d => {
+        const on = value.includes(d.id)
+        return (
+          <span key={d.id} onClick={() => onChange(on ? value.filter(x => x !== d.id) : [...value, d.id])}
+            style={{ fontSize: 11, padding: '3px 9px', borderRadius: 12, cursor: 'pointer', userSelect: 'none',
+              border: `1px solid ${on ? '#185FA5' : '#d1d5db'}`, background: on ? '#E6F1FB' : '#fff', color: on ? '#185FA5' : '#555' }}>
+            {on ? '✓ ' : ''}{d.name}
+          </span>
+        )
+      })}
+    </div>
   )
 }
 
-const card        = { border: '1px solid #e5e7eb', borderRadius: 8, padding: '12px 14px', marginBottom: 8 }
-const sectionTitle= { fontSize: 11, fontWeight: 600, color: '#555', textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: 10, marginTop: 4 }
-const lbl         = { display: 'block', fontSize: 11, fontWeight: 500, color: '#374151', marginBottom: 4 }
-const inp         = { width: '100%', padding: '7px 10px', fontSize: 12, border: '1px solid #d1d5db', borderRadius: 6, boxSizing: 'border-box' }
-const btnPrimary  = { padding: '7px 16px', background: '#185FA5', color: '#fff', border: 'none', borderRadius: 6, fontSize: 11, cursor: 'pointer', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }
-const btnGhost    = { padding: '7px 14px', background: '#fff', color: '#555', border: '1px solid #d1d5db', borderRadius: 6, fontSize: 11, cursor: 'pointer' }
+function SecretBox({ title, lines, onClose }) {
+  const text = lines.join('\n')
+  return (
+    <div style={{ ...card, background: '#FFFBEB', borderColor: '#FCD34D' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ fontSize: 13, fontWeight: 700, color: '#92400E' }}>🔑 {title}</div>
+        <span onClick={onClose} style={{ cursor: 'pointer', color: '#92400E', fontSize: 12 }}>Done ✕</span>
+      </div>
+      <pre style={{ fontSize: 12, background: '#fff', border: '1px solid #FDE68A', borderRadius: 6, padding: 10, margin: '10px 0', whiteSpace: 'pre-wrap' }}>{text}</pre>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <button style={btn('#92400E')} onClick={() => navigator.clipboard?.writeText(text)}>Copy</button>
+        <span style={{ fontSize: 11, color: '#92400E' }}>Shown only once. AIBridge keeps only a scrambled copy, so it can't show it again. Share it privately.</span>
+      </div>
+    </div>
+  )
+}
+
+function Person({ p, me, departments, onSave, onAction }) {
+  const [edit, setEdit] = useState(false)
+  const [role, setRole] = useState(p.role)
+  const [depts, setDepts] = useState(p.departments.map(d => d.id))
+  const off = p.status !== 'active'
+  return (
+    <div style={{ borderTop: '1px solid #f1f5f9', padding: '12px 4px', opacity: off ? 0.6 : 1 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ width: 32, height: 32, borderRadius: '50%', background: LEVELS[p.role]?.bg || '#eee', color: LEVELS[p.role]?.color,
+          display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 13 }}>
+          {(p.full_name || p.email)[0].toUpperCase()}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#111' }}>
+            {p.full_name || p.email} {p.is_owner && <span style={{ ...small, fontWeight: 400 }}>· owner</span>}
+            {p.id === me && <span style={{ ...small, fontWeight: 400 }}> · you</span>}
+          </div>
+          <div style={small}>{p.email}</div>
+        </div>
+        <Level role={p.role} />
+        <div style={{ minWidth: 150, fontSize: 11, color: '#555' }}>
+          {p.departments.length ? p.departments.map(d => d.name).join(', ') : <span style={{ color: '#aaa' }}>No departments</span>}
+        </div>
+        {off ? <span style={{ fontSize: 10, fontWeight: 700, color: '#991B1B', background: '#FEE2E2', padding: '2px 8px', borderRadius: 10 }}>Turned off</span>
+             : <span style={{ fontSize: 10, fontWeight: 700, color: '#166534', background: '#DCFCE7', padding: '2px 8px', borderRadius: 10 }}>Active</span>}
+        <button style={btn('#fff', '#333')} onClick={() => setEdit(!edit)}>{edit ? 'Close' : 'Edit'}</button>
+      </div>
+      {edit && (
+        <div style={{ marginTop: 10, marginLeft: 42, padding: 12, background: '#f9fafb', borderRadius: 8 }}>
+          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <div>
+              <div style={{ ...small, marginBottom: 4 }}>Access level</div>
+              <select style={input} value={role} disabled={p.is_owner} onChange={e => setRole(e.target.value)}>
+                {Object.entries(LEVELS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              </select>
+              <div style={{ ...small, maxWidth: 220, marginTop: 4 }}>{LEVELS[role]?.text}</div>
+            </div>
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ ...small, marginBottom: 4 }}>Departments they can ask in</div>
+              <DeptPicker departments={departments} value={depts} onChange={setDepts} />
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+            <button style={btn()} onClick={() => onSave(p, { role, department_ids: depts }).then(ok => ok && setEdit(false))}>Save changes</button>
+            {!p.is_owner && <>
+              <button style={btn('#fff', '#333')} onClick={() => onAction('reset', p)}>Reset password</button>
+              {p.id !== me && (off
+                ? <button style={btn('#fff', '#166534')} onClick={() => onAction('on', p)}>Turn access back on</button>
+                : <button style={btn('#fff', '#B45309')} onClick={() => onAction('off', p)}>Turn off access</button>)}
+              {p.id !== me && <button style={btn('#fff', '#B91C1C')} onClick={() => onAction('remove', p)}>Remove from business</button>}
+            </>}
+            {p.is_owner && <span style={small}>The owner always stays an active admin.</span>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MyPassword() {
+  const [cur, setCur] = useState(''), [pw, setPw] = useState(''), [pw2, setPw2] = useState('')
+  const [msg, setMsg] = useState(null)
+  const save = async () => {
+    if (pw !== pw2) return setMsg({ bad: true, text: "The two new passwords don't match." })
+    try {
+      await api.post('/team/password', { current_password: cur, new_password: pw })
+      setCur(''); setPw(''); setPw2(''); setMsg({ text: 'Password changed. Use it next time you sign in.' })
+    } catch (e) { setMsg({ bad: true, text: getErrorMessage(e) }) }
+  }
+  return (
+    <div style={card} data-help="my-password">
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>Change my password</div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <input style={input} type="password" placeholder="Current password" value={cur} onChange={e => setCur(e.target.value)} />
+        <input style={input} type="password" placeholder="New password (8+ characters)" value={pw} onChange={e => setPw(e.target.value)} />
+        <input style={input} type="password" placeholder="New password again" value={pw2} onChange={e => setPw2(e.target.value)} />
+        <button style={btn()} disabled={!cur || !pw} onClick={save}>Change password</button>
+      </div>
+      {msg && <div style={{ fontSize: 12, marginTop: 8, color: msg.bad ? '#B91C1C' : '#166534' }}>{msg.text}</div>}
+      <div style={{ ...small, marginTop: 6 }}>Got a temporary password from your admin? Change it here after your first sign-in.</div>
+    </div>
+  )
+}
+
+export default function Team() {
+  const { user } = useAuth()
+  const isAdmin = (user?.role || 'admin') === 'admin'
+  const [data, setData] = useState(null)
+  const [departments, setDepartments] = useState([])
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [secret, setSecret] = useState(null)
+  const [mode, setMode] = useState('add')
+  const [form, setForm] = useState({ email: '', full_name: '', role: 'analyst', department_ids: [] })
+  const [busy, setBusy] = useState(false)
+
+  const load = async () => {
+    try {
+      const [m, d] = await Promise.all([api.get('/team/members'), api.get('/departments').catch(() => ({ data: { departments: [] } }))])
+      setData(m.data); setDepartments(d.data.departments || []); setError('')
+    } catch (e) { setError(getErrorMessage(e)) }
+  }
+  useEffect(() => { if (isAdmin) load() }, [isAdmin])
+
+  const flash = t => { setNotice(t); setTimeout(() => setNotice(''), 4000) }
+
+  const submit = async () => {
+    if (!form.email.trim()) return setError('Enter an email address.')
+    setBusy(true); setError('')
+    try {
+      if (mode === 'add') {
+        const r = await api.post('/team/users', form)
+        if (r.data.temp_password) setSecret({ title: `${r.data.email} can sign in now`,
+          lines: [`Sign-in email: ${r.data.email}`, `Temporary password: ${r.data.temp_password}`, 'Change it on the Team page after signing in.'] })
+        else flash(`${r.data.email} added.`)
+      } else {
+        await api.post('/team/invite', form)
+        flash(`Invite saved. When ${form.email} signs up, they join this business automatically.`)
+      }
+      setForm({ email: '', full_name: '', role: 'analyst', department_ids: [] })
+      load()
+    } catch (e) { setError(getErrorMessage(e)) }
+    setBusy(false)
+  }
+
+  const save = async (p, body) => {
+    try { await api.patch(`/team/members/${p.id}`, body); flash('Saved.'); load(); return true }
+    catch (e) { setError(getErrorMessage(e)); return false }
+  }
+
+  const action = async (what, p) => {
+    setError('')
+    try {
+      if (what === 'reset') {
+        if (!window.confirm(`Give ${p.email} a new temporary password? Their old password stops working.`)) return
+        const r = await api.post(`/team/members/${p.id}/reset-password`)
+        setSecret({ title: `New password for ${p.email}`, lines: [`Sign-in email: ${p.email}`, `Temporary password: ${r.data.temp_password}`] })
+      } else if (what === 'off' || what === 'on') {
+        await api.patch(`/team/members/${p.id}`, { status: what === 'off' ? 'disabled' : 'active' })
+        flash(what === 'off' ? `${p.email} can't sign in any more.` : `${p.email} can sign in again.`)
+      } else if (what === 'remove') {
+        if (!window.confirm(`Remove ${p.email} from this business? They lose all access. Their past chats stay in the history.`)) return
+        await api.delete(`/team/members/${p.id}`)
+        flash(`${p.email} removed.`)
+      }
+      load()
+    } catch (e) { setError(getErrorMessage(e)) }
+  }
+
+  const demo = async () => {
+    if (!window.confirm('Create 5 demo people for the sample bank (loans, deposits, cards analysts, a manager, compliance)? They all share one password, shown once. Running it again gives them a new password.')) return
+    setBusy(true); setError('')
+    try {
+      const r = await api.post('/team/demo-users')
+      setSecret({ title: 'Demo people are ready', lines: [
+        `Password for all of them: ${r.data.password}`, '',
+        ...r.data.users.map(u => `${u.email}  ·  ${LEVELS[u.role].label}${u.departments.length ? '  ·  ' + u.departments.join(', ') : ''}`),
+        ...(r.data.notes.length ? ['', 'Notes:', ...r.data.notes] : [])] })
+      load()
+    } catch (e) { setError(getErrorMessage(e)) }
+    setBusy(false)
+  }
+
+  if (!isAdmin) {
+    return (<>
+      <PageHeader title="My account" subtitle={`${user?.email} · ${LEVELS[user?.role]?.label || 'Analyst'} in ${user?.workspace?.name || 'your business'}`} />
+      <PageBody>
+        <div style={card}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Your access</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Level role={user?.role} /><span style={{ fontSize: 12, color: '#555' }}>{LEVELS[user?.role]?.text}</span></div>
+          <div style={{ ...small, marginTop: 8 }}>Only an admin can change your access or departments.</div>
+        </div>
+        <MyPassword />
+      </PageBody>
+    </>)
+  }
+
+  const members = data?.members || []
+  const active = members.filter(m => m.status === 'active').length
+  return (<>
+    <PageHeader title="Team" subtitle="People in your business, what they can see, and which departments they can ask in"
+      action={<button data-help="demo-users" style={btn('#fff', '#7C3AED')} disabled={busy} onClick={demo}>✨ Create demo users</button>} />
+    <PageBody>
+      {secret && <SecretBox {...secret} onClose={() => setSecret(null)} />}
+      {notice && <div style={{ ...card, background: '#F0FDF4', borderColor: '#BBF7D0', color: '#166534', fontSize: 12, padding: 10 }}>{notice}</div>}
+      {error && <div style={{ ...card, background: '#FEF2F2', borderColor: '#FECACA', color: '#B91C1C', fontSize: 12, padding: 10 }}>{error}</div>}
+
+      <div style={card} data-help="add-person">
+        <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
+          {[['add', '➕ Add person now'], ['invite', '✉️ Invite (they sign up)']].map(([k, l]) => (
+            <span key={k} onClick={() => setMode(k)} style={{ fontSize: 12, fontWeight: 600, padding: '6px 12px', borderRadius: 6, cursor: 'pointer',
+              background: mode === k ? '#185FA5' : '#f3f4f6', color: mode === k ? '#fff' : '#555' }}>{l}</span>))}
+        </div>
+        <div style={{ ...small, marginBottom: 10 }}>
+          {mode === 'add' ? 'Creates their sign-in straight away and shows you a one-time temporary password to give them.'
+                          : 'Saves the invite. When this email signs up on the sign-in page, they join your business with this access (no email is sent).'}
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input style={{ ...input, width: 220 }} placeholder="Email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
+          {mode === 'add' && <input style={{ ...input, width: 170 }} placeholder="Name" value={form.full_name} onChange={e => setForm({ ...form, full_name: e.target.value })} />}
+          <select style={input} value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}>
+            {Object.entries(LEVELS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select>
+          <button style={btn()} disabled={busy} onClick={submit}>{mode === 'add' ? 'Add person' : 'Save invite'}</button>
+        </div>
+        <div style={{ ...small, margin: '6px 0' }}>{LEVELS[form.role].text}</div>
+        <div style={{ ...small, marginBottom: 4, marginTop: 8 }}>Departments they can ask in</div>
+        <DeptPicker departments={departments} value={form.department_ids} onChange={ids => setForm({ ...form, department_ids: ids })} />
+      </div>
+
+      <div style={card} data-help="people-list">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>People ({members.length})</div>
+          <div style={small}>{active} active · {Object.keys(LEVELS).map(k => `${members.filter(m => m.role === k).length} ${LEVELS[k].label.toLowerCase()}`).join(' · ')}</div>
+        </div>
+        {!data && !error && <div style={small}>Loading…</div>}
+        {members.map(p => <Person key={p.id + p.role + p.status + p.departments.map(d => d.id).join()} p={p} me={data?.me}
+          departments={departments} onSave={save} onAction={action} />)}
+      </div>
+
+      {data?.invites?.length > 0 && (
+        <div style={card} data-help="invites">
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Waiting to sign up ({data.invites.length})</div>
+          {data.invites.map(i => (
+            <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: 10, borderTop: '1px solid #f1f5f9', padding: '8px 4px' }}>
+              <div style={{ flex: 1, fontSize: 12 }}>{i.email}</div>
+              <Level role={i.role} />
+              <span style={small}>{(i.department_ids || []).map(id => departments.find(d => d.id === id)?.name).filter(Boolean).join(', ') || 'No departments'}</span>
+              <button style={btn('#fff', '#B91C1C')} onClick={async () => { await api.delete(`/team/invites/${i.id}`); load() }}>Cancel invite</button>
+            </div>))}
+        </div>
+      )}
+
+      <MyPassword />
+    </PageBody>
+  </>)
+}

@@ -3,8 +3,11 @@
  */
 
 import DepartmentPicker from './DepartmentPicker'
+import { useState, useEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from './AuthContext'
+import { helpForPath } from '../help/helpContent'
+import { HelpEntry } from '../pages/Help'
 
 const NAV = [
   { path: '/',               label: 'Dashboard',           color: '#185FA5', section: 'Main' },
@@ -45,12 +48,49 @@ const NAV = [
   { path: '/connectors',     label: 'Connectors',          color: '#888780', section: 'Settings' },
   { path: '/team',           label: 'Team',                color: '#185FA5' },
   { path: '/settings',       label: 'AI Provider',         color: '#888780' },
+  { path: '/help',           label: '❓ Help',              color: '#185FA5' },
 ]
+
+// What people who aren't admins see: asking questions, their own account, help.
+const MEMBER_NAV = [
+  { path: '/assistant', label: '💬 Ask AIBridge', color: '#7C3AED', section: 'Main' },
+  { path: '/team',      label: 'My account',      color: '#185FA5', section: 'Settings' },
+  { path: '/help',      label: '❓ Help',          color: '#185FA5' },
+]
+const ROLE_LABEL = { admin: 'Admin', management: 'Management', compliance: 'Compliance', analyst: 'Analyst' }
+
+function HelpPanel({ path, onClose, navigate }) {
+  const h = helpForPath(path)
+  return (
+    <div style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: 440, background: '#fff', borderLeft: '1px solid #e5e7eb',
+      boxShadow: '-8px 0 24px rgba(0,0,0,.08)', zIndex: 50, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ display: 'flex', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #e5e7eb' }}>
+        <div style={{ flex: 1, fontSize: 13, fontWeight: 700 }}>❓ Help for this page</div>
+        <span onClick={() => { onClose(); navigate(h ? `/help?page=${h.id}` : '/help') }}
+          style={{ fontSize: 12, color: '#185FA5', cursor: 'pointer', marginRight: 14 }}>Open full help</span>
+        <span onClick={onClose} style={{ cursor: 'pointer', color: '#888', fontSize: 14 }}>✕</span>
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
+        {h ? <HelpEntry h={h} /> : <div style={{ fontSize: 12, color: '#555' }}>No help written for this page yet. Open full help to search.</div>}
+      </div>
+    </div>
+  )
+}
 
 export default function Layout({ children }) {
   const navigate  = useNavigate()
   const location  = useLocation()
   const { user, logout } = useAuth()
+  const [helpOpen, setHelpOpen] = useState(false)
+  const isAdmin = !user?.role || user.role === 'admin'
+  const nav = isAdmin ? NAV : MEMBER_NAV
+
+  useEffect(() => {  // F1 opens help for the page you are on, like desktop tools
+    const onKey = e => { if (e.key === 'F1') { e.preventDefault(); setHelpOpen(o => !o) } else if (e.key === 'Escape') setHelpOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+  useEffect(() => { setHelpOpen(false) }, [location.pathname])
 
   const handleLogout = async () => {
     await logout()
@@ -65,10 +105,11 @@ export default function Layout({ children }) {
           <div style={{ fontSize: 15, fontWeight: 700, color: '#111' }}>AIBridge</div>
           <div style={{ fontSize: 10, color: '#888', marginTop: 2 }}>
             {user?.workspace?.name || 'Workspace'}
+            {user?.role && <span style={{ marginLeft: 6, color: '#185FA5', fontWeight: 600 }}>· {ROLE_LABEL[user.role] || user.role}</span>}
           </div>
         </div>
 
-        {NAV.map((item) => {
+        {nav.map((item) => {
           const active = location.pathname === item.path
           return (
             <div key={item.path}>
@@ -86,6 +127,13 @@ export default function Layout({ children }) {
         })}
 
         <div style={{ marginTop: 'auto', padding: '10px 8px', borderTop: '1px solid #e5e7eb' }}>
+          {location.pathname !== '/help' && (
+            <div onClick={() => setHelpOpen(!helpOpen)} title="Or press F1"
+              style={{ fontSize: 12, fontWeight: 600, color: '#185FA5', cursor: 'pointer', marginBottom: 8, padding: '6px 8px',
+                border: '1px solid #BFDBFE', background: helpOpen ? '#DBEAFE' : '#EFF6FF', borderRadius: 6, textAlign: 'center' }}>
+              ❓ Help for this page <span style={{ fontWeight: 400, color: '#60A5FA' }}>(F1)</span>
+            </div>
+          )}
           <div style={{ fontSize: 11, color: '#555', marginBottom: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {user?.email}
           </div>
@@ -98,6 +146,7 @@ export default function Layout({ children }) {
       <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', background: '#fff', position: 'relative' }}>
         {children}
         <DepartmentPicker />
+        {helpOpen && <HelpPanel path={location.pathname} onClose={() => setHelpOpen(false)} navigate={navigate} />}
       </div>
     </div>
   )

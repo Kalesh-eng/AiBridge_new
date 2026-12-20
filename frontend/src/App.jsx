@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react'
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './components/AuthContext'
 import { ErrorBoundary, ToastProvider } from './components/ErrorBoundary'
 import Layout from './components/Layout'
@@ -22,6 +22,8 @@ import Analytics       from './pages/Analytics'
 import Pipelines       from './pages/Pipelines'
 import Connectors      from './pages/Connectors'
 import Team            from './pages/Team'
+import Help            from './pages/Help'
+import Approvals       from './pages/Approvals'
 import RecoveryLogs    from './pages/RecoveryLogs'
 import DataQuality     from './pages/DataQuality'
 import Scheduler       from './pages/Scheduler'
@@ -45,12 +47,16 @@ const Stub = ({ name }) => (
   </div>
 )
 
+const MEMBER_PAGES = ['/assistant', '/team', '/help']
+
 function PrivateRoute({ children }) {
   const { user, loading } = useAuth()
+  const location = useLocation()
   const [showOnboarding, setShowOnboarding] = useState(false)
+  const isAdmin = !user?.role || user.role === 'admin'
 
   useEffect(() => {
-    if (user) {
+    if (user && isAdmin) {
       const done = localStorage.getItem(`onboarding_done_${user.id}`)
       if (!done) setShowOnboarding(true)
     }
@@ -71,6 +77,8 @@ function PrivateRoute({ children }) {
   )
 
   if (!user) return <Navigate to="/login" replace />
+  // people who aren't admins only use Ask AIBridge, their account and Help
+  if (!isAdmin && !MEMBER_PAGES.includes(location.pathname)) return <Navigate to="/assistant" replace />
 
   return (
     <>
@@ -104,6 +112,8 @@ function AppRoutes() {
       <Route path="/cost"           element={<PrivateRoute><Cost /></PrivateRoute>} />
       <Route path="/connectors"     element={<PrivateRoute><Connectors /></PrivateRoute>} />
       <Route path="/team"           element={<PrivateRoute><Team /></PrivateRoute>} />
+      <Route path="/help"           element={<PrivateRoute><Help /></PrivateRoute>} />
+      <Route path="/approvals"      element={<PrivateRoute><Approvals /></PrivateRoute>} />
       <Route path="/settings"       element={<PrivateRoute><Stub name="AI provider settings" /></PrivateRoute>} />
       <Route path="/office"         element={
         <PrivateRoute>

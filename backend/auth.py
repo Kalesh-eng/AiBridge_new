@@ -57,6 +57,13 @@ async def get_current_user(
     user    = db.query(User).filter(User.id == payload["sub"]).first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    try:
+        from team import store as team_store
+        blocked = team_store.login_block_reason(str(user.id))
+    except Exception:
+        blocked = None
+    if blocked:  # access turned off by an admin: an existing sign-in stops working too
+        raise HTTPException(status_code=401, detail=blocked)
     return user
 
 
@@ -71,15 +78,23 @@ def signup(email: str, password: str, full_name: str, db: Session) -> dict:
     )
     db.add(user)
     db.flush()
-    workspace = Workspace(
-        id       = str(uuid.uuid4()),
-        owner_id = user.id,
-        name     = f"{full_name}'s Workspace",
-        plan     = "starter"
-    )
-    db.add(workspace)
+    invite = _pending_invite(email)
+    if not invite:  # an invited email joins the inviting business instead of getting its own
+        workspace = Workspace(
+            id       = str(uuid.uuid4()),
+            owner_id = user.id,
+            name     = f"{full_name}'s Workspace",
+            plan     = "starter"
+        )
+        db.add(workspace)
     db.commit()
     db.refresh(user)
+    if invite:
+        try:
+            from team import store as team_store
+            team_store.accept_invite(invite, str(user.id))
+        except Exception:
+            pass
 
     # Send welcome email (non-blocking)
     try:
@@ -90,17 +105,53 @@ def signup(email: str, password: str, full_name: str, db: Session) -> dict:
 
     return {
         "success": True,
-        "message": "Account created successfully. Please log in.",
-        "user_id": str(user.id)
+        "message": ("Account created. You've joined the business that invited you. Please log in."
+                    if invite else "Account created successfully. Please log in."),
+        "user_id": str(user.id),
+        "joined_business": bool(invite),
     }
+
+
+def _pending_invite(email: str):
+    try:
+        from team import store as team_store
+        return team_store.pending_invite(email)
+    except Exception:
+        return None
+
+
+def _business_workspace(user_id: str, db: Session, admin_only: bool = False):
+    """The workspace a person works in: the one they own, else the business they're an active member of."""
+    ws = db.query(Workspace).filter(Workspace.owner_id == user_id).first()
+    if ws:
+        return ws
+    try:
+        from team import store as team_store
+        ws_id = team_store.member_workspace(str(user_id))
+        if not ws_id:
+            return None
+        if admin_only:
+            from privacy import policy
+            if policy.role_of({"id": str(user_id)}) != "admin":
+                return None
+        return db.query(Workspace).filter(Workspace.id == ws_id).first()
+    except Exception:
+        return None
 
 
 def login(email: str, password: str, db: Session) -> dict:
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(password, user.password):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    try:
+        from team import store as team_store
+        blocked = team_store.login_block_reason(str(user.id))
+    except Exception:
+        blocked = None
+    if blocked:
+        raise HTTPException(status_code=403, detail=blocked)
     token     = create_token(str(user.id), user.email)
-    workspace = db.query(Workspace).filter(Workspace.owner_id == user.id).first()
+    workspace = _business_workspace(str(user.id), db)
     return {
         "success":      True,
         "access_token": token,
@@ -162,7 +213,8 @@ def reset_password(token: str, new_password: str, db: Session) -> dict:
 
 
 def get_user_workspace(user_id: str, db: Session) -> dict:
-    ws = db.query(Workspace).filter(Workspace.owner_id == user_id).first()
+    """ETL/connector pages: the owner's workspace, also for admins added to the business. Other members get none."""
+    ws = _business_workspace(str(user_id), db, admin_only=True)
     if not ws:
         return {}
     return {"id": str(ws.id), "name": ws.name, "plan": ws.plan}
