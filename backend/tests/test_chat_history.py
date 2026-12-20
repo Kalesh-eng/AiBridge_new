@@ -27,6 +27,13 @@ async def model(system, prompt, purpose="", agent=""):
         dept = _dept(prompt)
         if "fixed deposit" in q.lower() and dept == "Loans":
             return json.dumps({"in_scope": False, "kind": "knowledge", "question": q, "belongs_to": "Fixed Deposits"})
+        if q.lower() in ("bike", "bikr"):  # like the live model: a one-word follow-up left as it is, and refused
+            return json.dumps({"in_scope": False, "kind": "knowledge", "belongs_to": None, "question": q})
+        if "bike" in q.lower():  # a small model refusing its own department's subject, naming no other team
+            return json.dumps({"in_scope": False, "kind": "knowledge", "belongs_to": None,
+                               "question": "What loan products does the Loans department offer for bikes (motorcycles)?"})
+        if "cricket" in q.lower():
+            return json.dumps({"in_scope": False, "kind": "knowledge", "question": q, "belongs_to": None})
         if q == "And on a car loan?":
             recent = prompt.split("RECENT CONVERSATION (oldest first):", 1)
             if len(recent) == 2 and "prepayment" in recent[1].split("QUESTION:")[0]:
@@ -105,7 +112,8 @@ def test_switching_department_starts_afresh(chat):
     assert a["type"] == "refused" and "follow_up_of" not in a
     # and back in Loans the old Loans turns don't come back either: the switch ended that conversation
     a = _ask(client, depts, "Loans", "And on a car loan?")
-    assert "RECENT CONVERSATION" not in CHECKS[-1] and a["type"] == "refused"
+    assert "RECENT CONVERSATION" not in CHECKS[-1] and "follow_up_of" not in a
+    assert a.get("rewritten") is None  # not read as the earlier prepayment question
 
 
 def test_refusals_feed_the_gap_finder(chat):
@@ -180,14 +188,15 @@ def test_reopened_chat_continues_only_for_its_owner_and_department(chat, env):  
     a = client.post("/departments/ask", json={"question": "And on a car loan?", "conversation_id": conv}).json()
     assert a["type"] == "answer" and "3%" in a["text"] and a["conversation_id"] == conv  # reopened: understood
     fresh = client.post("/departments/ask", json={"question": "And on a car loan?", "conversation_id": "new"}).json()
-    assert fresh["type"] == "refused" and fresh["conversation_id"] != conv  # new chat: no context
+    assert "RECENT CONVERSATION" not in CHECKS[-1] and "follow_up_of" not in fresh  # new chat: no context
+    assert fresh["conversation_id"] != conv
     # someone else's conversation id gives no context and isn't joined
     ws = db(env, "SELECT workspace_id FROM dept_departments WHERE id=%s", depts["Loans"])[0][0]
     assert history.conversation_turns(conv, "telegram:999", ws, depts["Loans"]) == []
     # nor from another department
     client.post("/departments/select", json={"choice": depts["Fixed Deposits"]})
     b = client.post("/departments/ask", json={"question": "And on a car loan?", "conversation_id": conv}).json()
-    assert b["type"] == "refused" and b["conversation_id"] != conv
+    assert "RECENT CONVERSATION" not in CHECKS[-1] and "follow_up_of" not in b and b["conversation_id"] != conv
     n = client.delete("/departments/history/mine").json()["deleted"]
     assert n >= 5 and client.get("/departments/history/mine").json()["items"] == []
 
@@ -207,3 +216,16 @@ def test_deleted_department_asks_to_pick_again(chat, env):  # noqa: F811
     assert client.get("/departments/me").json()["current"]["department_id"] is None
     r = client.post("/departments/ask", json={"question": "What is the late fee?"})
     assert r.json()["type"] == "need_department"
+
+
+def test_own_subject_is_not_refused(chat):
+    client, depts = chat
+    a = _ask(client, depts, "Loans", "What types of loans do we give?")
+    a = _ask(client, depts, "Loans", "bike")  # one-word follow-up right after a loans question
+    assert a["type"] == "answer" and "follow-up to" in (a.get("rewritten") or "")
+    a = _ask(client, depts, "Loans", "Do you give bike loans?")
+    assert a["type"] == "answer"  # stays in Loans and answers from its documents (home, car, personal)
+    a = _ask(client, depts, "Loans", "Who won yesterday's cricket match?")
+    assert a["type"] == "refused" and a["belongs_to"] is None  # still refused: not about the business
+    a = _ask(client, depts, "Loans", "How many fixed deposits mature in 2027?")
+    assert a["type"] == "refused" and a["belongs_to"] == "Fixed Deposits"  # another team's: still refused

@@ -30,7 +30,10 @@ Reply with JSON only:
  "belongs_to": "<exact name of the OTHER department that handles it, from OTHER DEPARTMENTS, or null>",
  "reason": "<one short sentence>"}
 Rules:
-- in_scope is true only when the question is about this department's work, its data (DATA) or its documents.
+- in_scope is true when the question is about this department's work, its products or services, its data (DATA)
+  or its documents, EVEN IF the data or documents don't contain the thing asked about (e.g. a product it doesn't
+  offer): then it stays in_scope and the answer will say so. Set in_scope false only when ANOTHER department owns
+  the question (name it in belongs_to) or it isn't about this business at all.
 - A term that means different things in different departments ALWAYS takes THIS department's meaning.
 - If the question is mainly about something another department owns, in_scope is false and belongs_to names it.
 - "kind" is "data" when answering needs numbers from DATA, "knowledge" for policies, rules, limits, fees, charges,
@@ -159,7 +162,36 @@ async def check(p: Dict[str, Any], others: List[Dict[str, Any]], question: str,
     reply["belongs_to"] = names.get(str(belongs).lower()) if belongs else None
     reply["in_scope"] = bool(reply.get("in_scope"))
     reply["question"] = reply.get("question") or question
+    if not reply["in_scope"] and not reply["belongs_to"]:
+        # refused without naming another team, yet the question is about this department's own subject
+        # ("bike loans" in Loans): keep it, and let the answer say what the department does or doesn't offer
+        last = _last_question(history)
+        short = len(re.findall(r"\w+", question)) <= 4
+        if _about_department(p, question, reply["question"]):
+            reply.update(in_scope=True, kind=reply.get("kind") or "knowledge", kept="names this department")
+        elif short and last and _about_department(p, last):
+            # a very short follow-up ("bike", "and home?") right after a question about this department
+            reply.update(in_scope=True, kind=reply.get("kind") or "data", kept="short follow-up",
+                         question=f"{question} (follow-up to: {last})")
     return reply
+
+
+def _last_question(history: str) -> str:
+    """The last question in the RECENT CONVERSATION text ("Q: ..." lines), if any."""
+    qs = [line[3:].strip() for line in (history or "").splitlines() if line.startswith("Q: ")]
+    return qs[-1] if qs else ""
+
+
+def _about_department(p: Dict[str, Any], *texts: str) -> bool:
+    """Does the question name this department's subject? 'Loans' -> loan, 'Credit Cards' -> credit card."""
+    words = [w for w in re.findall(r"[a-z]+", p.get("name", "").lower()) if len(w) > 2]
+    if not words:
+        return False
+    stem = " ".join(words[:-1] + [words[-1][:-1] if words[-1].endswith("s") else words[-1]])
+    pattern = r"\b" + r"\s+".join(map(re.escape, stem.split())) + r"(s|es)?\b"
+    last = words[-1][:-1] if words[-1].endswith("s") else words[-1]
+    text = " ".join(t or "" for t in texts).lower()
+    return bool(re.search(pattern, text) or (len(words) > 1 and re.search(rf"\b{re.escape(last)}s?\b", text)))
 
 
 def refusal(p: Dict[str, Any], belongs_to: Optional[str]) -> str:
