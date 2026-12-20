@@ -120,7 +120,7 @@ def _pending_invite(email: str):
         return None
 
 
-def _business_workspace(user_id: str, db: Session, admin_only: bool = False):
+def _business_workspace(user_id: str, db: Session, builders_only: bool = False):
     """The workspace a person works in: the one they own, else the business they're an active member of."""
     ws = db.query(Workspace).filter(Workspace.owner_id == user_id).first()
     if ws:
@@ -130,9 +130,10 @@ def _business_workspace(user_id: str, db: Session, admin_only: bool = False):
         ws_id = team_store.member_workspace(str(user_id))
         if not ws_id:
             return None
-        if admin_only:
+        if builders_only:  # ETL / Exchange / Migration pages: admins and developers only
             from privacy import policy
-            if policy.role_of({"id": str(user_id)}) != "admin":
+            from team.store import BUILDER_ROLES
+            if policy.role_of({"id": str(user_id)}) not in BUILDER_ROLES:
                 return None
         return db.query(Workspace).filter(Workspace.id == ws_id).first()
     except Exception:
@@ -213,8 +214,8 @@ def reset_password(token: str, new_password: str, db: Session) -> dict:
 
 
 def get_user_workspace(user_id: str, db: Session) -> dict:
-    """ETL/connector pages: the owner's workspace, also for admins added to the business. Other members get none."""
-    ws = _business_workspace(str(user_id), db, admin_only=True)
+    """ETL/connector pages: the owner's workspace, also for admins and developers added to it. Others get none."""
+    ws = _business_workspace(str(user_id), db, builders_only=True)
     if not ws:
         return {}
     return {"id": str(ws.id), "name": ws.name, "plan": ws.plan}

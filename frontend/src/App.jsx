@@ -7,7 +7,7 @@ import React, { useState, useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './components/AuthContext'
 import { ErrorBoundary, ToastProvider } from './components/ErrorBoundary'
-import Layout from './components/Layout'
+import Layout, { DEV_PAGES } from './components/Layout'
 import Onboarding from './pages/Onboarding'
 
 import Login           from './pages/Login'
@@ -77,8 +77,9 @@ function PrivateRoute({ children }) {
   )
 
   if (!user) return <Navigate to="/login" replace />
-  // people who aren't admins only use Ask AIBridge, their account and Help
-  if (!isAdmin && !MEMBER_PAGES.includes(location.pathname)) return <Navigate to="/assistant" replace />
+  // developers use the building pages; other non-admins only Ask AIBridge, their account and Help
+  const allowed = user?.role === 'developer' ? DEV_PAGES : MEMBER_PAGES
+  if (!isAdmin && !allowed.includes(location.pathname)) return <Navigate to={user?.role === 'developer' ? '/' : '/assistant'} replace />
 
   return (
     <>

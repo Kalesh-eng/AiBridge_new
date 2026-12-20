@@ -167,6 +167,7 @@ def test_demo_users_for_the_sample_bank(team, env):
     members = {m["email"]: m for m in team.get("/team/members").json()["members"]}
     assert [d["name"] for d in members["loans@demobank.test"]["departments"]] == ["Loans"]
     assert members["compliance@demobank.test"]["role"] == "compliance"
+    assert members["developer@demobank.test"]["role"] == "developer"
     # running it again only refreshes the password; nobody is duplicated
     again = team.post("/team/demo-users").json()
     assert again["password"] != out["password"]
@@ -186,3 +187,22 @@ def test_change_own_password(team, env):
                                              "new_password": "new-password-1"}).status_code == 200
     assert ctx.verify("new-password-1", db(env, "SELECT password FROM public.users WHERE id='user-1'")[0][0])
     assert store.temp_password() != store.temp_password()
+
+
+def test_developer_gets_the_building_pages_not_people(team, env):
+    """A developer works on ETL / Exchange / Migration in the owner's business but can't manage people."""
+    from team import store
+    dev = team.post("/team/users", json={"email": "dev2@demobank.test", "full_name": "Dev", "role": "developer"}).json()
+    assert dev["role"] == "developer"
+    import auth
+    assert hasattr(auth, "get_current_user")
+    from privacy import policy
+    assert policy.role_of({"id": dev["id"]}) == "developer" and "developer" in store.BUILDER_ROLES
+    team.as_user(dev["id"], "dev2@demobank.test")
+    try:
+        assert team.get("/team/members").status_code == 403
+        assert team.get("/team/me").json()["role"] == "developer"
+    finally:
+        team.as_owner()
+    from departments import store as dstore
+    dstore.set_whole_business_roles("ws-bank", ["admin", "developer"])  # accepted as a real access level

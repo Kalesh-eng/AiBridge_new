@@ -330,7 +330,7 @@ def set_whole_business_roles(workspace_id: str, roles: List[str]) -> List[str]:
     try:
         from privacy.policy import ROLES
     except Exception:
-        ROLES = ("admin", "management", "compliance", "analyst")
+        ROLES = ("admin", "developer", "management", "compliance", "analyst")
     unknown = [r for r in clean if r not in ROLES]
     if unknown:  # a typo here could lock everyone, admins included, out of the whole-business assistant
         raise ValueError(f"Unknown role(s): {', '.join(unknown)}. Use: {', '.join(ROLES)}.")

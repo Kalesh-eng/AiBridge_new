@@ -384,7 +384,7 @@ export default function DepartmentsTab({ connectors }) {
           <span style={{ fontSize: 12, color: '#374151' }}>Roles that can use the <b>whole-business</b> assistant:</span>
           <input style={{ ...input, width: 220 }} value={roles} onChange={e => setRoles(e.target.value)} />
           <button style={ghost} onClick={saveRoles}>Save</button>
-          <span style={{ fontSize: 11, color: '#9CA3AF' }}>admin, management, compliance or analyst</span>
+          <span style={{ fontSize: 11, color: '#9CA3AF' }}>admin, developer, management, compliance or analyst</span>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 12, color: '#374151' }}>When a question belongs to <b>another department</b>:</span>

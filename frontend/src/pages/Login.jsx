@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../components/AuthContext'
 import { authAPI } from '../api/api'
+import PasswordInput from '../components/PasswordInput'
 
 export default function Login() {
   const navigate           = useNavigate()
@@ -157,7 +158,8 @@ export default function Login() {
 
           <div style={{ marginBottom: 18 }}>
             <label style={styles.lbl}>Password</label>
-            <input className="li" type="password" placeholder="Enter your password"
+            <PasswordInput className="li" placeholder={signup ? 'At least 8 characters' : 'Enter your password'}
+              autoComplete={signup ? 'new-password' : 'current-password'}
               value={password} onChange={e => setPassword(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') submit() }}
               style={styles.input} />

@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS public.team_invites (
 CREATE INDEX IF NOT EXISTS team_invites_email ON public.team_invites (lower(email));
 """
 
-ROLES = ("admin", "management", "compliance", "analyst")
+ROLES = ("admin", "developer", "management", "compliance", "analyst")
+BUILDER_ROLES = ("admin", "developer")  # may use the ETL / Exchange / Migration pages
 _ready = False
 _lock = threading.Lock()
 
@@ -354,12 +355,13 @@ DEMO = [  # (email, name, access level, department names)
     ("deposits@demobank.test", "Meena (Fixed Deposits)", "analyst", ["Fixed Deposits"]),
     ("cards@demobank.test", "Arjun (Credit Cards)", "analyst", ["Credit Cards"]),
     ("manager@demobank.test", "Priya (Manager)", "management", []),
+    ("developer@demobank.test", "Kiran (ETL Developer)", "developer", []),
     ("compliance@demobank.test", "Sanjay (Compliance)", "compliance", []),
 ]
 
 
 def demo_users(workspace_id: str, by: str) -> Dict[str, Any]:
-    """Demo people for the sample bank, all with one shared password (returned once). Run again to reset it."""
+    """Demo people for the sample bank (incl. an ETL developer), all with one shared password (returned once). Run again to reset it."""
     from departments import store as dstore
     names = {d["name"]: str(d["id"]) for d in dstore.list_departments(workspace_id, include_drafts=True)}
     password = temp_password()

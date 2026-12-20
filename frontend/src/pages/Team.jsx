@@ -7,9 +7,11 @@ import { useAuth } from '../components/AuthContext'
 import { PageHeader, PageBody } from '../components/Layout'
 import { getErrorMessage } from '../components/ErrorBoundary'
 import api from '../api/api'
+import PasswordInput from '../components/PasswordInput'
 
 const LEVELS = {
   admin:      { label: 'Admin',      color: '#7C3AED', bg: '#F3E8FF', text: 'Sets everything up, manages people, sees confidential values.' },
+  developer:  { label: 'Developer',  color: '#BE185D', bg: '#FCE7F3', text: 'Builds data work: Connectors, ETL Agent, Exchange, Migration, Pipelines, Scheduler, Logs. Sensitive values masked; no people or governance settings.' },
   management: { label: 'Management', color: '#1D4ED8', bg: '#DBEAFE', text: 'Asks about the whole business (if allowed on the Departments tab).' },
   compliance: { label: 'Compliance', color: '#B45309', bg: '#FEF3C7', text: 'Audits: sees the reveal log, asks across the business (if allowed).' },
   analyst:    { label: 'Analyst',    color: '#0F766E', bg: '#CCFBF1', text: 'Asks questions only in the departments they are given.' },
@@ -134,9 +136,9 @@ function MyPassword() {
     <div style={card} data-help="my-password">
       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>Change my password</div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input style={input} type="password" placeholder="Current password" value={cur} onChange={e => setCur(e.target.value)} />
-        <input style={input} type="password" placeholder="New password (8+ characters)" value={pw} onChange={e => setPw(e.target.value)} />
-        <input style={input} type="password" placeholder="New password again" value={pw2} onChange={e => setPw2(e.target.value)} />
+        <PasswordInput style={input} placeholder="Current password" name="team-current-password" autoComplete="new-password" value={cur} onChange={e => setCur(e.target.value)} />
+        <PasswordInput style={{ ...input, width: 210 }} placeholder="New password (8+ characters)" autoComplete="new-password" value={pw} onChange={e => setPw(e.target.value)} />
+        <PasswordInput style={input} placeholder="New password again" autoComplete="new-password" value={pw2} onChange={e => setPw2(e.target.value)} />
         <button style={btn()} disabled={!cur || !pw} onClick={save}>Change password</button>
       </div>
       {msg && <div style={{ fontSize: 12, marginTop: 8, color: msg.bad ? '#B91C1C' : '#166534' }}>{msg.text}</div>}
@@ -211,7 +213,7 @@ export default function Team() {
   }
 
   const demo = async () => {
-    if (!window.confirm('Create 5 demo people for the sample bank (loans, deposits, cards analysts, a manager, compliance)? They all share one password, shown once. Running it again gives them a new password.')) return
+    if (!window.confirm('Create 6 demo people for the sample bank (loans, deposits, cards analysts, an ETL developer, a manager, compliance)? They all share one password, shown once. Running it again gives them a new password.')) return
     setBusy(true); setError('')
     try {
       const r = await api.post('/team/demo-users')
@@ -259,8 +261,8 @@ export default function Team() {
                           : 'Saves the invite. When this email signs up on the sign-in page, they join your business with this access (no email is sent).'}
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <input style={{ ...input, width: 220 }} placeholder="Email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
-          {mode === 'add' && <input style={{ ...input, width: 170 }} placeholder="Name" value={form.full_name} onChange={e => setForm({ ...form, full_name: e.target.value })} />}
+          <input style={{ ...input, width: 220 }} placeholder="Email" name="new-member-email" autoComplete="off" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
+          {mode === 'add' && <input style={{ ...input, width: 170 }} placeholder="Name" name="new-member-name" autoComplete="off" value={form.full_name} onChange={e => setForm({ ...form, full_name: e.target.value })} />}
           <select style={input} value={form.role} onChange={e => setForm({ ...form, role: e.target.value })}>
             {Object.entries(LEVELS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
           </select>

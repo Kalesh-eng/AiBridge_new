@@ -57,7 +57,12 @@ const MEMBER_NAV = [
   { path: '/team',      label: 'My account',      color: '#185FA5', section: 'Settings' },
   { path: '/help',      label: '❓ Help',          color: '#185FA5' },
 ]
-const ROLE_LABEL = { admin: 'Admin', management: 'Management', compliance: 'Compliance', analyst: 'Analyst' }
+// Developers build data work (ETL, Exchange, Migration…) but don't manage people, governance or AI monitoring.
+const ADMIN_ONLY = ['/governance', '/observability', '/settings']
+export const DEV_NAV = NAV.filter(i => !ADMIN_ONLY.includes(i.path))
+  .map(i => i.path === '/team' ? { ...i, label: 'My account' } : i)
+export const DEV_PAGES = DEV_NAV.map(i => i.path)
+const ROLE_LABEL = { admin: 'Admin', developer: 'Developer', management: 'Management', compliance: 'Compliance', analyst: 'Analyst' }
 
 function HelpPanel({ path, onClose, navigate }) {
   const h = helpForPath(path)
@@ -83,7 +88,7 @@ export default function Layout({ children }) {
   const { user, logout } = useAuth()
   const [helpOpen, setHelpOpen] = useState(false)
   const isAdmin = !user?.role || user.role === 'admin'
-  const nav = isAdmin ? NAV : MEMBER_NAV
+  const nav = isAdmin ? NAV : user?.role === 'developer' ? DEV_NAV : MEMBER_NAV
 
   useEffect(() => {  // F1 opens help for the page you are on, like desktop tools
     const onKey = e => { if (e.key === 'F1') { e.preventDefault(); setHelpOpen(o => !o) } else if (e.key === 'Escape') setHelpOpen(false) }

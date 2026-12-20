@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS public.privacy_roles (
 );
 """
 
-ROLES = ("admin", "management", "compliance", "analyst")  # management: whole-business assistant; compliance: may reveal encrypted values; both see data like analyst
+ROLES = ("admin", "developer", "management", "compliance", "analyst")  # developer: builds pipelines (ETL, Exchange, Migration), sees data masked like analyst; management: whole-business assistant; compliance: may reveal encrypted values; both see data like analyst
 _ready = False
 _lock = threading.Lock()
 _cache: Dict[str, Any] = {"at": 0.0, "policies": []}

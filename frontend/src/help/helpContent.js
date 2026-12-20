@@ -25,6 +25,7 @@ export const HELP = [
       ] },
       { name: 'Who can do what', items: [
         ['Admin', 'Sets everything up: connectors, pipelines, departments, people. Sees confidential values.'],
+        ['Developer', 'Builds the data work: Connectors, ETL Agent, Exchange, Migration (Plug & Play), Pipelines, Scheduler, Logs. Sensitive values stay masked.'],
         ['Management', 'Can ask about the whole business when the Departments tab allows management.'],
         ['Compliance', 'Can audit (reveal log) and ask across the business when allowed.'],
         ['Analyst', 'Asks questions only in the departments they are given.'],
@@ -214,7 +215,7 @@ export const HELP = [
         ['Documents', 'Which policy documents (from Business Knowledge) this assistant may quote. Save documents.'],
         ['People in this department', 'Emails (or telegram:<chat id>) who can ask here. No one assigned means everyone can pick it. Tip: Settings → Team sets this too.'],
         ['💬 Try … live', 'Ask this department a question right here, before rolling it out.'],
-        ['Roles that can use the whole business', 'Which access levels may ask across all departments at once.'],
+        ['Roles that can use the whole business', 'Which access levels may ask across all departments at once (admin, developer, management, compliance, analyst).'],
         ['When a question belongs to another department', 'Offer a button to ask that department (default), Answer it there automatically, or Just say which team can help. Routing only goes to departments the person may use.'],
         ['Ask the assistant →', 'Opens Ask AIBridge.'],
       ] },
@@ -402,9 +403,9 @@ export const HELP = [
       { name: 'Adding people (admins)', items: [
         ['➕ Add person now', 'Creates their sign-in straight away and shows a one-time temporary password. Copy it and give it to them privately; AIBridge cannot show it again.'],
         ['✉️ Invite (they sign up)', 'Saves an invite. When that email uses Sign up on the sign-in page, they join your business with this access. No email is sent.'],
-        ['Access level', 'Admin, Management, Compliance or Analyst (see below).'],
+        ['Access level', 'Admin, Developer, Management, Compliance or Analyst (see below).'],
         ['Departments they can ask in', 'Click to tick. Same as "People in this department" on the Departments tab.'],
-        ['✨ Create demo users', 'Five people for the sample bank (Loans, Fixed Deposits and Credit Cards analysts, a manager, compliance), all with one password shown once. Load the Bank sample on the Departments tab first. Running it again gives them a new password.'],
+        ['✨ Create demo users', 'Six people for the sample bank (Loans, Fixed Deposits and Credit Cards analysts, an ETL developer, a manager, compliance), all with one password shown once. Load the Bank sample on the Departments tab first. Running it again gives them a new password.'],
       ] },
       { name: 'Managing people (admins)', items: [
         ['Edit', 'Change access level and departments, then Save changes.'],
@@ -416,10 +417,11 @@ export const HELP = [
       ] },
       { name: 'Access levels', items: [
         ['Admin', 'Everything: connectors, pipelines, governance, people. Sees Confidential values.'],
+        ['Developer', 'For ETL developers: Connectors, ETL Agent, Exchange Agent, Plug & Play (migration), Pipelines, Data Quality, Scheduler, Logs, Mission Control and Ask AIBridge. Not: Team management, Data Governance, AI Observability or AI Provider. Sees sensitive values masked.'],
         ['Management', 'Asks in their departments, and across the whole business if allowed on the Departments tab.'],
         ['Compliance', 'Audit role: can reveal encrypted values with a reason (logged) and ask across the business if allowed.'],
         ['Analyst', 'Asks only in the departments given. Sees masked values.'],
-        ['What non-admins see', 'Only Ask AIBridge, My account and Help. Pipelines, connectors and settings are admin only.'],
+        ['What others see', 'Developers see the building pages (above). Management, Compliance and Analysts see only Ask AIBridge, My account and Help.'],
       ] },
       { name: 'My account (everyone)', items: [
         ['Change my password', 'Current password, then the new one twice (8+ characters).'],
