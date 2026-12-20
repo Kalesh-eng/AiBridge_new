@@ -13,6 +13,9 @@ from tests.test_agent_engine import PROMPTS, client, db, env, fake_llm  # noqa: 
 
 def _case(prompt):
     from departments import evaluate
+    if "QUESTION:" in prompt:  # match only the question being asked, not earlier turns in RECENT CONVERSATION
+        head, asked = prompt.rsplit("QUESTION:", 1)
+        prompt = head.split("RECENT CONVERSATION (oldest first):", 1)[0] + "QUESTION:" + asked
     for biz, cases in evaluate.CASES.items():
         for dept, q, expect, truth in cases:
             if q in prompt and f"THIS DEPARTMENT: {dept}" in prompt:

@@ -4,6 +4,7 @@ import api from '../api/api'
 import DataDictionaryTab from './DataDictionaryTab'
 import DepartmentsTab from './DepartmentsTab'
 import DepartmentTestTab from './DepartmentTestTab'
+import ConversationsTab from './ConversationsTab'
 
 // Data Governance: sensitive-data masking, data dictionary, client business knowledge and specialist agents.
 
@@ -508,11 +509,13 @@ export default function DataGovernance() {
           {tabBtn('dictionary', '📖 Data Dictionary')}
           {tabBtn('departments', '🏢 Departments')}
           {tabBtn('depttest', '🧪 Department Test')}
+          {tabBtn('conversations', '💬 Conversations')}
           {tabBtn('knowledge', '🧠 Business Knowledge & Specialists')}
         </div>
         {tab === 'privacy' && <PrivacyTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />}
         {tab === 'departments' && <DepartmentsTab connectors={connectors} />}
         {tab === 'depttest' && <DepartmentTestTab />}
+        {tab === 'conversations' && <ConversationsTab />}
         {tab === 'dictionary' && <DataDictionaryTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />}
         {tab === 'knowledge' && <KnowledgeTab connectors={connectors} connectorId={connectorId} setConnectorId={setConnectorId} />}
       </PageBody>

@@ -196,6 +196,30 @@ class MessageRouter:
                 await self._ask_department(agent, msg, ws, show_current=True)
             return True
 
+        # /history: my last 10 questions to the department assistants; "/history delete" clears them
+        if low == "/history" or low.startswith("/history "):
+            ws = self._dept_workspace()
+            if not ws:
+                await agent.send_message(msg.user_id, "No departments are set up yet.")
+                return True
+            from departments import history
+            key = f"{msg.channel}:{msg.user_id}"
+            if low.split(" ", 1)[-1].strip() in ("delete", "clear"):
+                n = history.delete_mine([key], ws)
+                await agent.send_message(msg.user_id, f"🗑 Deleted {n} saved question(s).")
+                return True
+            items = history.mine([key], ws, 10)
+            if not items:
+                await agent.send_message(msg.user_id, "No saved questions yet.")
+                return True
+            mark = {"answered": "✅", "refused": "🚫", "no_documents": "📄", "error": "⚠️"}
+            lines = [f"{mark.get(i['outcome'], '•')} {i['at'][:16].replace('T', ' ')} · {i['department_name'] or '—'}\n"
+                     f"   {i['question'][:120]}" for i in reversed(items)]
+            await agent.send_message(msg.user_id, "*Your last questions*\n\n" + "\n".join(lines) +
+                                     ("\n\nKept " + (f"{history.retention_days(ws)} days" if history.retention_days(ws)
+                                                     else "until you delete them") + ". /history delete clears them."))
+            return True
+
         # /current
         if text.lower() in ("/current", "current pipeline", "which pipeline"):
             pid = self._chosen_pipeline(msg.channel, msg.user_id) or self.default_pipeline_id

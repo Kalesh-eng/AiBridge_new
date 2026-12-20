@@ -69,3 +69,34 @@ engine must be running. Questions and data: `backend/departments/evaluate.py`.
 
 Same test from a terminal: `python scripts/department_eval.py --email you@example.com [--business bank]`.
 Harness test (stand-in AI): `tests/test_department_eval.py`.
+
+## Chat history
+
+Every question to a department assistant is saved (`departments/history.py`, table `public.chat_history`): web
+(💬 Ask AIBridge), Try it live, Telegram and WhatsApp. Department Test runs are not saved.
+
+- **What's kept:** who, channel, department, question, answer, outcome (answered / refused / no documents /
+  couldn't answer), the team a refusal pointed to, the meaning used, how a follow-up was understood, SQL,
+  document sources, time taken. **Result rows are not kept**, so the history never becomes a copy of the data.
+- **Masked before saving:** PAN, Aadhaar, cards, bank accounts, phones, emails… become `[PAN]`, `[EMAIL]`…;
+  encrypted values become `[encrypted]`. Masking is one-way.
+- **Kept forever** by default, so real questions can be used to measure and improve accuracy. An admin can set
+  a limit per workspace on the Conversations tab (6 months … 7 years), or `CHAT_HISTORY_DAYS` for all; then
+  older chats are deleted once a day, and at once when the limit is set. Users can still delete their own.
+- **Follow-ups:** the assistant gets the last 3 turns (`CHAT_FOLLOW_UP_TURNS`) of the same person in the same
+  department from the last 30 minutes (`CHAT_FOLLOW_UP_MINUTES`), so "and for car loans?" is rewritten into a
+  full question (shown as "Understood as…"). A reopened chat continues that conversation whatever its age.
+  Turns never cross departments: switching department starts afresh, and a conversation from another
+  department or another person gives no context. The department's data limits apply to the rewritten
+  question as to any other.
+- **Your own history:** 💬 Ask AIBridge → Recent (by day), ＋ New chat, reopen and continue a chat, Delete my
+  history. Telegram: `/history` (last 10), `/history delete`.
+- **Admins: Data Governance → 💬 Conversations:** every chat with filters (department, result, channel, person,
+  text) and details (SQL, sources, how it was understood); questions, people, refusals, couldn't-answer per
+  department; **gap finder**: most-refused questions and where they were sent, unanswered questions (📄 no
+  documents / ⚠️ data didn't answer), slowest answers.
+- API: `GET/DELETE /departments/history/mine`; admin `GET /departments/history`, `GET
+  /departments/history/insights`, `PUT /departments/history/settings`. `POST /departments/ask` takes an
+  optional `conversation_id` ("new" starts a fresh chat).
+- Tests: `tests/test_chat_history.py`.
+

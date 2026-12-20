@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import os
 import re
 from typing import Any, Dict, List, Optional
@@ -35,14 +36,19 @@ Rules:
 - "kind" is "data" when answering needs numbers from DATA, "knowledge" for policies, rules, limits, fees, charges,
   deadlines, eligibility, processes or definitions (answered from this department's DOCUMENTS).
 - A policy or rule question belongs to the department whose DOCUMENTS cover it.
-- Greetings or questions about the assistant itself are in_scope with kind "knowledge"."""
+- Greetings or questions about the assistant itself are in_scope with kind "knowledge".
+- RECENT CONVERSATION (if given) is this person's last few questions in this same department. Use it ONLY to
+  understand a follow-up ("and for car loans?", "what about last year?") and write "question" as a complete,
+  standalone question. Judge in_scope on that complete question."""
 
 WHOLE_SYSTEM = """You prepare a question for the assistant that sees the WHOLE business (every department).
 Reply with JSON only:
 {"kind": "data" | "knowledge",
  "question": "<the question rewritten with the right meaning; if a term means different things in different
               departments and the question doesn't say which, compare them side by side>",
- "terms_used": ["..."]}"""
+ "terms_used": ["..."]}
+RECENT CONVERSATION (if given) is the person's last few questions: use it only to turn a follow-up into a complete,
+standalone question."""
 
 KNOWLEDGE_SYSTEM = """You are the {dept} assistant. Answer ONLY from the documents below, in this department's
 terms ({glossary_hint}). Cite sources like [1]. If the documents don't answer it, say so in one sentence."""
@@ -130,10 +136,12 @@ def _scope_text(p: Dict[str, Any]) -> str:
                      for s in p["scope"]) or "(no data connected)"
 
 
-async def check(p: Dict[str, Any], others: List[Dict[str, Any]], question: str) -> Dict[str, Any]:
+async def check(p: Dict[str, Any], others: List[Dict[str, Any]], question: str,
+                history: str = "") -> Dict[str, Any]:
+    recent = f"RECENT CONVERSATION (oldest first):\n{history}\n\n" if history else ""
     if p.get("departments") is not None:  # whole business
         reply = await _llm_json(WHOLE_SYSTEM, f"GLOSSARIES BY DEPARTMENT:\n{prof.glossary_text(p) or '(none)'}"
-                                              f"\n\nQUESTION: {question}", "dept_check")
+                                              f"\n\n{recent}QUESTION: {question}", "dept_check")
         reply = reply if isinstance(reply, dict) else {}
         return {"in_scope": True, "kind": reply.get("kind") or "data",
                 "question": reply.get("question") or question, "terms_used": reply.get("terms_used") or []}
@@ -142,7 +150,7 @@ async def check(p: Dict[str, Any], others: List[Dict[str, Any]], question: str) 
               f"DATA:\n{_scope_text(p)}\n\n"
               f"DOCUMENTS:\n" + ("\n".join(f"- {t}" for t in p.get("document_titles") or []) or "(none)") + "\n\n"
               f"OTHER DEPARTMENTS:\n" + ("\n".join("- " + prof.summary_line(o) for o in others) or "(none)") +
-              f"\n\nQUESTION: {question}")
+              f"\n\n{recent}QUESTION: {question}")
     reply = await _llm_json(CHECK_SYSTEM, prompt, "dept_check")
     if not isinstance(reply, dict):  # can't check: answer within the department's limits anyway
         return {"in_scope": True, "kind": "data", "question": question, "terms_used": [], "unchecked": True}
@@ -163,8 +171,36 @@ def refusal(p: Dict[str, Any], belongs_to: Optional[str]) -> str:
 
 async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str] = None,
               role: Optional[str] = None, extra_keys: Optional[List[str]] = None,
-              timeout_s: float = float(os.getenv("DEPT_ANSWER_TIMEOUT", "240"))) -> Dict[str, Any]:
+              timeout_s: float = float(os.getenv("DEPT_ANSWER_TIMEOUT", "240")),
+              conversation_id: Optional[str] = None) -> Dict[str, Any]:
+    """Answer as the person's current department, with follow-up context, and save the exchange (masked).
+    conversation_id continues that chat (only the same person's, in the same department); "new" starts afresh."""
+    from . import history
     key = key or user_key(user)
+    t0 = time.time()
+    state = await asyncio.to_thread(store.current, key, workspace_id)
+    dept = None if state.get("whole_business") else state.get("department_id")
+    try:
+        if conversation_id == "new":
+            turns = []
+        elif conversation_id:
+            turns = await asyncio.to_thread(history.conversation_turns, conversation_id, key, workspace_id, dept)
+        else:
+            turns = await asyncio.to_thread(history.recent_turns, key, workspace_id, dept)
+    except Exception:
+        turns = []
+    reply = await _ask(workspace_id, user, question, key=key, role=role, extra_keys=extra_keys, timeout_s=timeout_s,
+                       history_text=history.turns_text(turns))
+    if turns:
+        reply["follow_up_of"] = len(turns)
+    saved = await asyncio.to_thread(history.record, workspace_id, key, user, (question or "").strip(),
+                                    reply, dept, time.time() - t0, conversation_id)
+    reply["history_id"], reply["conversation_id"] = (saved or (None, None))
+    return reply
+
+
+async def _ask(workspace_id: str, user: Any, question: str, *, key: str, role: Optional[str],
+               extra_keys: Optional[List[str]], timeout_s: float, history_text: str = "") -> Dict[str, Any]:
     role = role or role_of(user)
     question = (question or "").strip()
     state = await asyncio.to_thread(store.current, key, workspace_id)
@@ -183,8 +219,9 @@ async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str]
         depts = await asyncio.to_thread(store.list_departments, workspace_id, False)
         others = [await asyncio.to_thread(prof.profile, d["id"]) for d in depts if d["id"] != p["id"]]
 
-    verdict = await check(p, others, question)
-    base = {"department": p["name"], "question": question, "terms_used": verdict.get("terms_used") or []}
+    verdict = await check(p, others, question, history_text)
+    base = {"department": p["name"], "question": question, "terms_used": verdict.get("terms_used") or [],
+            "rewritten": verdict.get("question") if verdict.get("question") != question else None}
     if not verdict.get("in_scope"):
         return {**base, "type": "refused", "text": refusal(p, verdict.get("belongs_to")),
                 "belongs_to": verdict.get("belongs_to")}

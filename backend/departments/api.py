@@ -84,6 +84,7 @@ class SelectIn(BaseModel):
 
 class AskIn(BaseModel):
     question: str
+    conversation_id: Optional[str] = None  # continue this chat ("new" = start a fresh one)
 
 
 @router.get("")
@@ -137,7 +138,7 @@ async def ask(body: AskIn, user=Depends(get_current_user)):
     if len(body.question.strip()) < 2:
         raise HTTPException(400, "Ask a question.")
     ws = await asyncio.to_thread(_ws, user)
-    return await assistant.ask(ws, user, body.question)
+    return await assistant.ask(ws, user, body.question, conversation_id=body.conversation_id)
 
 
 @router.put("/settings")
@@ -210,6 +211,63 @@ async def eval_get(run_id: str, user=Depends(get_current_user)):
     if not run:
         raise HTTPException(404, "Test run not found")
     return run
+
+
+# ------------------------------------------------------------ chat history
+class RetentionIn(BaseModel):
+    retention_days: int
+
+
+def _my_keys(user: Any) -> List[str]:
+    keys = assistant._user_keys(user)
+    return keys + ["try:" + k for k in keys]
+
+
+@router.get("/history/mine")
+async def history_mine(limit: int = 100, user=Depends(get_current_user)):
+    from . import history
+    ws = await asyncio.to_thread(_ws, user)
+    return {"items": await asyncio.to_thread(history.mine, _my_keys(user), ws, limit),
+            "retention_days": await asyncio.to_thread(history.retention_days, ws)}
+
+
+@router.delete("/history/mine")
+async def history_delete_mine(user=Depends(get_current_user)):
+    from . import history
+    ws = await asyncio.to_thread(_ws, user)
+    return {"deleted": await asyncio.to_thread(history.delete_mine, _my_keys(user), ws)}
+
+
+@router.get("/history")
+async def history_search(department_id: Optional[str] = None, outcome: Optional[str] = None,
+                         channel: Optional[str] = None, person: Optional[str] = None, q: Optional[str] = None,
+                         days: int = 30, limit: int = 100, offset: int = 0, user=Depends(get_current_user)):
+    _admin(user)
+    from . import history
+    ws = await asyncio.to_thread(_ws, user)
+    return await asyncio.to_thread(history.search, ws, department_id, outcome, channel, person, q, days, limit, offset)
+
+
+@router.get("/history/insights")
+async def history_insights(days: int = 30, user=Depends(get_current_user)):
+    _admin(user)
+    from . import history
+    ws = await asyncio.to_thread(_ws, user)
+    out = await asyncio.to_thread(history.insights, ws, days)
+    out["retention_days"] = await asyncio.to_thread(history.retention_days, ws)
+    return out
+
+
+@router.put("/history/settings")
+async def history_settings(body: RetentionIn, user=Depends(get_current_user)):
+    _admin(user)
+    from . import history
+    ws = await asyncio.to_thread(_ws, user)
+    try:
+        return {"retention_days": await asyncio.to_thread(history.set_retention, ws, body.retention_days,
+                                                          str(getattr(user, "email", "")))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 # ------------------------------------------------------------ try it live (Departments tab)

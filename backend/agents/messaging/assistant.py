@@ -43,6 +43,7 @@ HELP_TEXT = (
     "/current — show the active pipeline\n"
     "/timezone <city or country> — your time zone for run times (e.g. /timezone Kolkata)\n"
     "/department — pick or switch your department (when departments are set up)\n"
+    "/history — your last 10 questions (/history delete clears them)\n"
     "/status — today's runs, failures and approvals\n"
     "/help — this message"
 )
