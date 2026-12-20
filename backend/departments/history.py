@@ -35,6 +35,12 @@ CREATE INDEX IF NOT EXISTS chat_history_user_at ON public.chat_history (user_key
 CREATE INDEX IF NOT EXISTS chat_history_dept_at ON public.chat_history (department_id, at DESC);
 ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS edited_from bigint;
 ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS superseded boolean NOT NULL DEFAULT false;
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS trace_id varchar;
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS workflow_id varchar;
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS feedback smallint;
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS feedback_note text;
+ALTER TABLE public.chat_history ADD COLUMN IF NOT EXISTS feedback_at timestamptz;
+CREATE INDEX IF NOT EXISTS chat_history_trace ON public.chat_history (trace_id);
 CREATE TABLE IF NOT EXISTS public.chat_history_settings (
     workspace_id varchar PRIMARY KEY, retention_days integer NOT NULL, updated_by varchar,
     updated_at timestamptz DEFAULT now());
@@ -127,18 +133,47 @@ def record(workspace_id: str, key: str, user: Any, question: str, reply: Dict[st
             cur.execute(
                 "INSERT INTO public.chat_history (workspace_id, conversation_id, user_key, user_email, channel, "
                 "department_id, department_name, question, answer, outcome, belongs_to, terms_used, sql, sources, "
-                "seconds, rewritten, edited_from) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "seconds, rewritten, edited_from, trace_id, workflow_id) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (workspace_id, conversation, key, _email(user) or key,
                  channel, department_id, reply.get("department"), mask(question)[:4000],
                  (mask(reply.get("text")) or "")[:8000], outcome, reply.get("belongs_to"),
                  json.dumps(reply.get("terms_used") or []), mask(reply.get("sql")), json.dumps(sources),
-                 round(float(seconds), 1), mask(reply.get("rewritten")), edited_from))
+                 round(float(seconds), 1), mask(reply.get("rewritten")), edited_from, reply.get("trace_id"),
+                 reply.get("workflow_id")))
             row = cur.fetchone()
+        _note_masking(question, reply.get("department"))
         _maybe_purge()
         return int(row["id"] if isinstance(row, dict) else row[0]), conversation
     except Exception as exc:
         print(f"[Chat history] couldn't save: {exc}")
         return None
+
+
+def _note_masking(question: str, department: Optional[str]) -> None:
+    """Guardrail event when a question carried sensitive values (masked before saving)."""
+    masked = mask(question) or ""
+    kinds = sorted(set(re.findall(r"\[([A-Z][A-Z_]+)\]", masked)) - set(re.findall(r"\[([A-Z][A-Z_]+)\]", question)))
+    if kinds or "[encrypted]" in masked:
+        try:
+            from observability import trace
+            trace.guard("pii_masked", ", ".join(kinds or ["encrypted"]), department)
+        except Exception:
+            pass
+
+
+def set_feedback(history_id: int, key_list: List[str], workspace_id: str, rating: int,
+                 note: Optional[str] = None) -> bool:
+    """👍 (1) / 👎 (-1) / clear (0) on one of the person's own answers. The note is masked."""
+    if rating not in (-1, 0, 1):
+        raise ValueError("rating must be 1, -1 or 0")
+    ensure_tables()
+    with _store().cursor() as cur:
+        cur.execute("UPDATE public.chat_history SET feedback=%s, feedback_note=%s, feedback_at=now() "
+                    "WHERE id=%s AND workspace_id=%s AND user_key = ANY(%s)",
+                    (rating or None, mask((note or "").strip()[:1000]) or None if rating else None, int(history_id),
+                     workspace_id, list(key_list)))
+        return cur.rowcount > 0
 
 
 # ------------------------------------------------------------------ follow-ups
@@ -229,7 +264,8 @@ def mine(key_list: List[str], workspace_id: str, limit: int = 100) -> List[Dict[
     if not key_list:
         return []
     return _rows("SELECT id, at, conversation_id, channel, department_id, department_name, question, answer, outcome, "
-                 "belongs_to, terms_used, sources, seconds, rewritten, superseded, edited_from FROM public.chat_history "
+                 "belongs_to, terms_used, sources, seconds, rewritten, superseded, edited_from, feedback "
+                 "FROM public.chat_history "
                  "WHERE workspace_id=%s AND user_key = ANY(%s) ORDER BY at DESC, id DESC LIMIT %s",
                  (workspace_id, list(key_list), min(int(limit), 500)))
 

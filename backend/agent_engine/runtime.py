@@ -152,6 +152,11 @@ class AgentRuntime:
         ctx = TaskContext(self, agent, task)
         failed = False
         try:
+            from observability import trace as _trace
+            _tok = _trace.bind(workflow_id=task.get("workflow_id"), task_id=task.get("id"))
+        except Exception:
+            _trace, _tok = None, None
+        try:
             result = await asyncio.wait_for(agent.handle(ctx), timeout=agent.timeout_s)
             await self._apply(agent, task, result)
         except asyncio.CancelledError:
@@ -167,6 +172,8 @@ class AgentRuntime:
             log.exception("[agents] %s crashed on %s", agent.id, task["id"])
             await self._fail(agent, task, f"{type(exc).__name__}: {exc}")
         finally:
+            if _trace is not None and _tok is not None:
+                _trace.reset(_tok)
             if not failed:
                 await self._settle(agent.id, finished=True)
 

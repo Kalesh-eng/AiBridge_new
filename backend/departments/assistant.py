@@ -209,8 +209,26 @@ async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str]
     conversation_id continues that chat (only the same person's, in the same department); "new" starts afresh.
     edit_of replaces one of the person's earlier questions: it and the turns after it stop counting as context."""
     from . import history
+    import uuid
     key = key or user_key(user)
     t0 = time.time()
+    trace_id = str(uuid.uuid4())
+    try:
+        from observability import trace as _trace
+        _tok = _trace.bind(trace_id=trace_id, workspace_id=workspace_id)
+    except Exception:
+        _trace, _tok = None, None
+    try:
+        return await _ask_traced(workspace_id, user, question, key, role, extra_keys, timeout_s, conversation_id,
+                                 edit_of, t0, trace_id)
+    finally:
+        if _trace is not None and _tok is not None:
+            _trace.reset(_tok)
+
+
+async def _ask_traced(workspace_id, user, question, key, role, extra_keys, timeout_s, conversation_id, edit_of,
+                      t0, trace_id) -> Dict[str, Any]:
+    from . import history
     state = await asyncio.to_thread(store.current, key, workspace_id)
     dept = None if state.get("whole_business") else state.get("department_id")
     if edit_of:
@@ -228,6 +246,7 @@ async def ask(workspace_id: str, user: Any, question: str, *, key: Optional[str]
                        history_text=history.turns_text(turns))
     if turns:
         reply["follow_up_of"] = len(turns)
+    reply["trace_id"] = trace_id
     saved = await asyncio.to_thread(history.record, workspace_id, key, user, (question or "").strip(),
                                     reply, dept, time.time() - t0, conversation_id, edit_of)
     reply["history_id"], reply["conversation_id"] = (saved or (None, None))
@@ -281,8 +300,8 @@ async def _ask(workspace_id: str, user: Any, question: str, *, key: str, role: O
     answer = await data_answer(workspace_id, p, rewritten, question, key, role, timeout_s)
     if answer.get("type") == "error" and p.get("documents") and verdict.get("kind") != "knowledge":
         from_docs = await knowledge_answer(p, rewritten)  # read as data, but the documents may answer it
-        if from_docs:
-            return {**base, "type": "answer", **from_docs}
+        if from_docs:  # keep the data team's workflow so the trace still shows what it tried
+            return {**base, "type": "answer", **from_docs, "workflow_id": answer.get("workflow_id")}
     return {**base, **answer}
 
 

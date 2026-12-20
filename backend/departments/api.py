@@ -242,6 +242,24 @@ async def history_delete_mine(user=Depends(get_current_user)):
     return {"deleted": await asyncio.to_thread(history.delete_mine, _my_keys(user), ws)}
 
 
+class FeedbackIn(BaseModel):
+    rating: int  # 1 = 👍, -1 = 👎, 0 = clear
+    note: Optional[str] = None
+
+
+@router.post("/history/{history_id}/feedback")
+async def history_feedback(history_id: int, body: FeedbackIn, user=Depends(get_current_user)):
+    from . import history
+    ws = await asyncio.to_thread(_ws, user)
+    try:
+        ok = await asyncio.to_thread(history.set_feedback, history_id, _my_keys(user), ws, body.rating, body.note)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if not ok:
+        raise HTTPException(404, "Not one of your answers.")
+    return {"ok": True}
+
+
 @router.get("/history")
 async def history_search(department_id: Optional[str] = None, outcome: Optional[str] = None,
                          channel: Optional[str] = None, person: Optional[str] = None, q: Optional[str] = None,

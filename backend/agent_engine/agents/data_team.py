@@ -104,10 +104,12 @@ Rules — follow all of them:
                     sql = apply_scope(sql, dept_scope)
                 except ScopeError as exc:
                     errors.append(f"SQL:\n{sql}\nBLOCKED: {exc}. Use only the tables in SCHEMA.")
+                    _guard("scope_blocked", f"{exc} | {sql}", p.get("department"))
                     continue
             ok, why = check_select_sql(sql)
             if not ok:
                 errors.append(f"SQL:\n{sql}\nBLOCKED by safety check: {why}")
+                _guard("unsafe_sql", f"{why} | {sql}", p.get("department"))
                 continue
             sql = ensure_limit(sql, settings.max_rows)
             await ctx.activity("Checking every column exists…")
@@ -408,3 +410,11 @@ Reply with JSON only: {{"answer": "<markdown answer>"}}"""
 
 
 DATA_TEAM = [Sarah, Quinn, Marcus, Maya]
+
+
+def _guard(kind: str, detail: str, department=None) -> None:
+    try:
+        from observability import trace
+        trace.guard(kind, detail, department)
+    except Exception:
+        pass

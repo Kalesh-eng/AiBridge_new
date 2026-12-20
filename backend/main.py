@@ -64,6 +64,7 @@ from privacy.api import router as privacy_router
 from knowledge.api import router as knowledge_router
 from dictionary.api import router as dictionary_router
 from departments.api import router as departments_router
+from observability.api import router as observability_router, start_background as start_ai_alerts
 import dictionary
 app = FastAPI(title="AIBridge API", version="1.8.0")
 
@@ -78,6 +79,8 @@ app.include_router(privacy_router)
 app.include_router(knowledge_router)
 app.include_router(dictionary_router)
 app.include_router(departments_router)
+app.include_router(observability_router)
+start_ai_alerts(app)
 
 
 class _RedactTokens(logging.Filter):

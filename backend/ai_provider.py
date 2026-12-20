@@ -168,6 +168,17 @@ def _ensure_cost_db():
         con.close()
 
 
+_last_usage = threading.local()
+
+
+def last_usage(reset: bool = True) -> dict:
+    """Tokens and cost of the last AI call made on this thread (for AI observability)."""
+    value = getattr(_last_usage, "value", None) or {}
+    if reset:
+        _last_usage.value = None
+    return value
+
+
 def _record_cost(provider: str, model: str, input_tokens: int, output_tokens: int,
                  cached_input_tokens: int = 0, agent_name: str = None,
                  pipeline_id: str = None, is_cache_hit: bool = False,
@@ -176,6 +187,8 @@ def _record_cost(provider: str, model: str, input_tokens: int, output_tokens: in
     """Write one cost record to the SQLite cost log. Thread-safe."""
     try:
         cost    = _calculate_cost(provider, input_tokens, output_tokens, cached_input_tokens)
+        _last_usage.value = {"provider": provider, "model": model, "input_tokens": int(input_tokens or 0),
+                             "output_tokens": int(output_tokens or 0), "cost_usd": float(cost or 0)}
         is_peak = _is_peak_hour(provider)
         ts      = datetime.now(timezone.utc).isoformat()
 

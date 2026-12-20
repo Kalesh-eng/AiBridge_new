@@ -39,6 +39,7 @@ const NAV = [
   // Monitoring
   { path: '/logs',           label: 'Pipeline Logs',       color: '#185FA5', section: 'Monitoring' },
   { path: '/cost',           label: 'AI Costs',            color: '#854F0B' },
+  { path: '/observability',  label: '📡 AI Observability', color: '#7C3AED' },
 
   // Settings
   { path: '/connectors',     label: 'Connectors',          color: '#888780', section: 'Settings' },

@@ -76,6 +76,16 @@ export default function Assistant() {
   const [conversation, setConversation] = useState('new')
   const [recent, setRecent] = useState({ items: [], retention_days: 0 })
   const [editing, setEditing] = useState(null)  // { index, text }
+  const [noting, setNoting] = useState(null)  // { index, text } for a 👎 note
+
+  const rate = async (i, rating, note) => {
+    const m = messages[i]
+    const next = m.feedback === rating && note === undefined ? 0 : rating  // click again to clear
+    setMessages(ms => ms.map((x, k) => k === i ? { ...x, feedback: next || null } : x))
+    if (next === -1 && note === undefined) setNoting({ index: i, text: '' })
+    else setNoting(null)
+    await api.post(`/departments/history/${m.history_id}/feedback`, { rating: next, note: note || null }).catch(() => {})
+  }
   const end = useRef(null)
 
   const loadRecent = () => api.get('/departments/history/mine?limit=300').then(r => setRecent(r.data)).catch(() => {})
@@ -86,7 +96,7 @@ export default function Assistant() {
       msgs.push({ who: 'you', text: t.question, at: t.at, history_id: t.id, edited: !!t.edited_from })
       msgs.push({ who: 'ai', type: t.outcome === 'refused' ? 'refused' : t.outcome === 'error' ? 'error' : 'answer',
         text: t.answer, department: t.department_name, terms_used: t.terms_used, sources: t.sources, belongs_to: t.belongs_to,
-        rewritten: t.rewritten })
+        rewritten: t.rewritten, history_id: t.id, feedback: t.feedback })
     }
     setMessages([{ who: 'ai', type: 'info', text: `Earlier chat with ${turns[0]?.department_name || 'your department'}. Ask a follow-up to continue it${me?.current?.name && me.current.name !== turns[0]?.department_name ? ` (switch to ${turns[0]?.department_name} first: follow-ups stay within one department)` : ''}.` }, ...msgs])
     setConversation(cid)
@@ -178,6 +188,23 @@ export default function Assistant() {
               )}
               <Table columns={m.columns || []} rows={m.rows || []} />
               {m.sources?.length > 0 && <div style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }}>{m.sources.map(s => `[${s.n}] ${s.title}`).join('  ')}</div>}
+              {m.who === 'ai' && m.history_id && m.type !== 'need_department' && (
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, fontSize: 12 }}>
+                  <span title="Good answer" onClick={() => rate(i, 1)} style={{ cursor: 'pointer', opacity: m.feedback === 1 ? 1 : 0.35 }}>👍</span>
+                  <span title="Wrong or unhelpful" onClick={() => rate(i, -1)} style={{ cursor: 'pointer', opacity: m.feedback === -1 ? 1 : 0.35 }}>👎</span>
+                  {m.feedback === 1 && <span style={{ fontSize: 10, color: '#15803D' }}>Thanks!</span>}
+                  {m.feedback === -1 && noting?.index !== i && <span style={{ fontSize: 10, color: '#B45309' }}>Noted, thanks: it helps us improve.</span>}
+                </div>
+              )}
+              {noting?.index === i && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <input autoFocus value={noting.text} onChange={e => setNoting({ ...noting, text: e.target.value })}
+                    onKeyDown={e => e.key === 'Enter' && rate(i, -1, noting.text)} placeholder="What was wrong? (optional)"
+                    style={{ flex: 1, fontSize: 12, padding: '5px 8px', border: '1px solid #FCD34D', borderRadius: 6 }} />
+                  <button onClick={() => rate(i, -1, noting.text)} style={{ fontSize: 11, padding: '4px 10px', border: 'none', background: '#B45309', color: '#fff', borderRadius: 6, cursor: 'pointer' }}>Send</button>
+                  <button onClick={() => setNoting(null)} style={{ fontSize: 11, padding: '4px 8px', border: '1px solid #D1D5DB', background: '#fff', borderRadius: 6, cursor: 'pointer' }}>Skip</button>
+                </div>
+              )}
             </div>
           ))}
           <div ref={end} />
