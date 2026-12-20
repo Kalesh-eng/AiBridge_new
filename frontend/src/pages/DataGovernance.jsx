@@ -539,7 +539,7 @@ function KnowledgeTab({ connectors, connectorId, setConnectorId }) {
 }
 
 export default function DataGovernance() {
-  const [tab, setTab] = useState('privacy')
+  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') || 'privacy')
   const [connectors, setConnectors] = useState([])
   const [connectorId, setConnectorId] = useState('')
   useEffect(() => { api.get('/connector/list').then(r => setConnectors(r.data.connectors || [])).catch(() => {}) }, [])

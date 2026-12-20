@@ -322,6 +322,12 @@ def health():
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
+@app.get("/auth/signup-mode")
+def auth_signup_mode():
+    from auth import signup_mode
+    return {"mode": signup_mode()}
+
+
 @app.post("/auth/signup")
 def auth_signup(req: SignupRequest, db: Session = Depends(get_db)):
     return signup(req.email, req.password, req.full_name, db)

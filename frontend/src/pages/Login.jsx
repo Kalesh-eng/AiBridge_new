@@ -2,11 +2,19 @@
  * Login.jsx — AiBridge Sign In v2
  * Modern split-panel design + Oracle + properly wired to useAuth()
  */
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../components/AuthContext'
 import { authAPI } from '../api/api'
 import PasswordInput from '../components/PasswordInput'
+
+// Open sign-up only: what a new person wants to try decides the first page of their own sandbox.
+const PURPOSES = [
+  { path: '/governance?tab=departments', icon: '🏦', label: 'Try the demo bank', hint: 'Load the sample bank, then ask its assistants' },
+  { path: '/agent', icon: '⚙️', label: 'Build pipelines', hint: 'ETL Agent with an e-commerce demo' },
+  { path: '/exchange', icon: '🔄', label: 'Load files', hint: 'Exchange Agent: CSV / Excel into a database' },
+  { path: '/plug-and-play', icon: '🔌', label: 'Ask my database', hint: 'Connect a database, ask in plain English' },
+]
 
 export default function Login() {
   const navigate           = useNavigate()
@@ -18,6 +26,12 @@ export default function Login() {
   const [signup,   setSignup]   = useState(false)
   const [fullName, setFullName] = useState('')
   const [info,     setInfo]     = useState('')
+  const [mode,     setMode]     = useState('invite')
+  const [purpose,  setPurpose]  = useState(PURPOSES[0].path)
+
+  useEffect(() => {
+    authAPI.signupMode().then(r => setMode(r.data.mode)).catch(() => {})
+  }, [])
 
   const handleSignup = async () => {
     if (!fullName.trim() || !email.trim() || password.length < 8) {
@@ -26,6 +40,9 @@ export default function Login() {
     setLoading(true); setError(''); setInfo('')
     try {
       const r = await authAPI.signup(email.trim(), password, fullName.trim())
+      if (mode === 'open' && !r.data.joined_business) {  // their own sandbox: open the page for what they chose
+        try { localStorage.setItem('aibridge_start_' + email.trim().toLowerCase(), purpose) } catch {}
+      }
       setInfo(r.data.message || 'Account created. Please sign in.')
       setSignup(false); setPassword('')
     } catch (e) {
@@ -40,7 +57,13 @@ export default function Login() {
     setLoading(true); setError('')
     try {
       await login(email, password)
-      navigate('/dashboard')
+      let start = '/dashboard'
+      try {
+        const key = 'aibridge_start_' + email.trim().toLowerCase()
+        start = localStorage.getItem(key) || start
+        localStorage.removeItem(key)
+      } catch {}
+      navigate(start)
     } catch (e) {
       setError(e.response?.data?.detail || 'Invalid email or password')
     }
@@ -122,14 +145,30 @@ export default function Login() {
         <div style={{ width: '100%', maxWidth: 340 }}>
           <h2 style={styles.formH2}>{signup ? 'Create account' : 'Sign in'}</h2>
           <p style={{ fontSize: 13.5, color: '#5B6B76', margin: '0 0 32px' }}>
-            {signup ? 'Invited by your company? Use the email they invited, and you join their business.'
-                    : 'Welcome back to your workspace.'}
+            {!signup ? 'Welcome back to your workspace.'
+              : mode === 'invite' ? 'Sign-up is by invitation. Use the exact email your company admin invited; you get the access they chose.'
+              : 'Invited by your company? Use that email to join their business. Otherwise you get your own empty sandbox to try AIBridge.'}
           </p>
 
           {info && (
             <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8,
               padding: '10px 14px', fontSize: 13, color: '#166534', marginBottom: 20 }}>
               {info}
+            </div>
+          )}
+
+          {signup && mode === 'open' && (
+            <div style={{ marginBottom: 18 }}>
+              <label style={styles.lbl}>What do you want to do first? <span style={{ fontWeight: 400, color: '#8A98A3' }}>(if not invited)</span></label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                {PURPOSES.map(p => (
+                  <div key={p.path} onClick={() => setPurpose(p.path)} style={{ cursor: 'pointer', borderRadius: 8, padding: '8px 10px',
+                    border: `1px solid ${purpose === p.path ? '#2FD6BE' : '#E4E9EC'}`, background: purpose === p.path ? '#ECFDF9' : '#fff' }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: '#16202A' }}>{p.icon} {p.label}</div>
+                    <div style={{ fontSize: 11, color: '#5B6B76', marginTop: 2 }}>{p.hint}</div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

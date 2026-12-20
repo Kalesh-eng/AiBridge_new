@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
 from passlib.context import CryptContext
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from database import get_db, User, Workspace
 from dotenv import load_dotenv
@@ -67,9 +68,22 @@ async def get_current_user(
     return user
 
 
+def signup_mode() -> str:
+    """Who may create an account: 'invite' (default: only invited emails) or 'open' (anyone, in their own
+    empty business). Set AIBRIDGE_SIGNUP=open in backend/.env for trials."""
+    return "open" if os.getenv("AIBRIDGE_SIGNUP", "invite").strip().lower() == "open" else "invite"
+
+
 def signup(email: str, password: str, full_name: str, db: Session) -> dict:
-    if db.query(User).filter(User.email == email).first():
+    email = (email or "").strip().lower()
+    if db.query(User).filter(func.lower(User.email) == email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
+    if len(password or "") < 8:
+        raise HTTPException(status_code=400, detail="Use a password of at least 8 characters")
+    first_user = db.query(User).first() is None  # a brand-new install: the first person sets it up
+    if signup_mode() == "invite" and not first_user and not _pending_invite(email):
+        raise HTTPException(status_code=403, detail="This AIBridge is invite-only. Ask your company's AIBridge "
+                                                    "admin to invite this email, then sign up again.")
     user = User(
         id        = str(uuid.uuid4()),
         email     = email,
@@ -141,7 +155,7 @@ def _business_workspace(user_id: str, db: Session, builders_only: bool = False):
 
 
 def login(email: str, password: str, db: Session) -> dict:
-    user = db.query(User).filter(User.email == email).first()
+    user = db.query(User).filter(func.lower(User.email) == (email or "").strip().lower()).first()
     if not user or not verify_password(password, user.password):
         raise HTTPException(status_code=401, detail="Invalid email or password")
     try:

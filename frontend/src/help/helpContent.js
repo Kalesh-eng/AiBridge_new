@@ -40,7 +40,9 @@ export const HELP = [
       { name: 'Sign-in page', items: [
         ['Sign in', 'Opens your business. A wrong password shows "Invalid email or password".'],
         ['Sign up', 'Switches to Create account (name, email, password of 8+ characters).'],
-        ['Invited by your company?', 'Sign up with the exact email your admin invited. You join their business with the access they chose, instead of getting a new, empty business.'],
+        ['Invite-only (the default)', 'Only emails an admin invited (Settings → Team → Invite) can sign up. Anyone else is told to ask their company admin. The very first account on a new install is always allowed, to set it up.'],
+        ['Invited by your company?', 'Sign up with the exact email your admin invited. You join their business with the access they chose: never more, never admin unless they chose it.'],
+        ['Open sign-up (for trials)', 'If the server has AIBRIDGE_SIGNUP=open, anyone can sign up, but people who were not invited get their own empty sandbox (they are admin only there and cannot see any other business). They pick what to try first: the demo bank, building pipelines, loading files, or asking their own database.'],
         ['"Your access has been turned off"', 'An admin turned your access off on the Team page. Ask them to turn it back on.'],
         ['Temporary password', 'If your admin added you, they gave you a one-time password. Sign in with it, then change it on Settings → Team (My account).'],
       ] },

@@ -49,6 +49,8 @@ export const authAPI = {
   },
 
   me: () => api.get('/auth/me'),
+
+  signupMode: () => api.get('/auth/signup-mode'),
 }
 
 // ── ETL Pipeline ──────────────────────────────────────────────────────────────
