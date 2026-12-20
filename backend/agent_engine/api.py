@@ -26,7 +26,19 @@ from . import llm
 from .runtime import runtime
 from .store import store
 
-router = APIRouter(prefix="/agents/engine", tags=["agent-engine"])
+async def _team_only(user=Depends(get_current_user)):
+    """Only the install's own admins and developers (see auth.require_install_team)."""
+    try:
+        from team import store as team_store
+        ok = await asyncio.to_thread(team_store.is_install_team, str(getattr(user, "id", "") or ""))
+    except Exception:
+        ok = False
+    if not ok:
+        raise HTTPException(403, "The AI team area is only for this company's admins and developers.")
+    return user
+
+
+router = APIRouter(prefix="/agents/engine", tags=["agent-engine"], dependencies=[Depends(_team_only)])
 
 DATA_AGENTS = {"sarah", "quinn", "marcus", "maya"}
 
@@ -110,13 +122,14 @@ async def create_task(body: TaskIn, user=Depends(get_current_user)):
 async def list_tasks(agent: Optional[str] = None, status: Optional[str] = None,
                      limit: int = Query(50, le=500), user=Depends(get_current_user)):
     _running()
-    return {"tasks": await asyncio.to_thread(store.list_tasks, None, agent, status, limit)}
+    org = await _workspace(user)
+    return {"tasks": await asyncio.to_thread(store.list_tasks, None, agent, status, limit, org)}
 
 
 @router.get("/workflows/{workflow_id}")
 async def workflow(workflow_id: str, user=Depends(get_current_user)):
     _running()
-    steps = await asyncio.to_thread(store.list_tasks, workflow_id, None, None, 200)
+    steps = await asyncio.to_thread(store.list_tasks, workflow_id, None, None, 200, await _workspace(user))
     if not steps:
         raise HTTPException(404, "workflow not found")
     final = next((t["result"] for t in steps if t["status"] == "done" and (t.get("result") or {}).get("final")), None)
@@ -140,6 +153,9 @@ async def workflow(workflow_id: str, user=Depends(get_current_user)):
 @router.post("/tasks/{task_id}/cancel")
 async def cancel(task_id: str, user=Depends(get_current_user)):
     _running()
+    task = await asyncio.to_thread(store.get_task, task_id)
+    if task and not _same_org(task.get("org_id"), await _workspace(user)):
+        raise HTTPException(404, "task not found")
     try:
         return await runtime.cancel(task_id, by=_who(user)["email"] or "user")
     except KeyError:
@@ -152,11 +168,18 @@ async def cancel(task_id: str, user=Depends(get_current_user)):
 async def approvals(status: Optional[str] = "pending", limit: int = Query(50, le=500),
                     user=Depends(get_current_user)):
     _running()
-    return {"approvals": await asyncio.to_thread(store.list_approvals, status, limit)}
+    return {"approvals": await asyncio.to_thread(store.list_approvals, status, limit, await _workspace(user))}
+
+
+def _same_org(org: Optional[str], mine: Optional[str]) -> bool:
+    return not org or org == mine  # no business = install-wide system work (health checks)
 
 
 async def _decide(hil_id: str, approved: bool, body: Optional[NoteIn], user) -> Dict[str, Any]:
     _running()
+    hil = await asyncio.to_thread(store.get_approval, hil_id)
+    if hil and not _same_org((hil.get("payload") or {}).get("org_id"), await _workspace(user)):
+        raise HTTPException(404, "approval not found")
     try:
         return await runtime.decide(hil_id, approved, by=_who(user)["email"] or "user",
                                     note=body.note if body else None)

@@ -49,6 +49,7 @@ class AddIn(BaseModel):
     full_name: str = ""
     role: str = "analyst"
     department_ids: List[str] = []
+    access_until: Optional[str] = None  # 'YYYY-MM-DD': last day (prospects, trials)
 
 
 class UpdateIn(BaseModel):
@@ -56,12 +57,14 @@ class UpdateIn(BaseModel):
     department_ids: Optional[List[str]] = None
     status: Optional[str] = None
     full_name: Optional[str] = None
+    access_until: Optional[str] = None  # '' removes the end date
 
 
 class InviteIn(BaseModel):
     email: str
     role: str = "analyst"
     department_ids: List[str] = []
+    access_until: Optional[str] = None
 
 
 class PasswordIn(BaseModel):
@@ -91,7 +94,8 @@ async def members(user=Depends(get_current_user)):
 @router.post("/users")
 async def add_user(body: AddIn, user=Depends(get_current_user)):
     ws = await asyncio.to_thread(_admin, user)
-    return await _run(store.add_person, ws, body.email, body.full_name, body.role, body.department_ids, _uid(user))
+    return await _run(store.add_person, ws, body.email, body.full_name, body.role, body.department_ids, _uid(user),
+                      body.access_until)
 
 
 @router.patch("/members/{user_id}")
@@ -99,7 +103,8 @@ async def update(user_id: str, body: UpdateIn, user=Depends(get_current_user)):
     ws = await asyncio.to_thread(_admin, user)
     if user_id == _uid(user) and body.status == "disabled":
         raise HTTPException(400, "You can't turn off your own access.")
-    return await _run(store.update_person, ws, user_id, body.role, body.department_ids, body.status, body.full_name)
+    return await _run(store.update_person, ws, user_id, body.role, body.department_ids, body.status, body.full_name,
+                      body.access_until)
 
 
 @router.post("/members/{user_id}/reset-password")
@@ -120,7 +125,7 @@ async def remove(user_id: str, user=Depends(get_current_user)):
 @router.post("/invite")
 async def invite(body: InviteIn, user=Depends(get_current_user)):
     ws = await asyncio.to_thread(_admin, user)
-    return await _run(store.invite, ws, body.email, body.role, body.department_ids, _uid(user))
+    return await _run(store.invite, ws, body.email, body.role, body.department_ids, _uid(user), body.access_until)
 
 
 @router.delete("/invites/{invite_id}")

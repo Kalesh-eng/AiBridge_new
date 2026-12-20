@@ -62,6 +62,14 @@ const ADMIN_ONLY = ['/governance', '/observability', '/settings']
 export const DEV_NAV = NAV.filter(i => !ADMIN_ONLY.includes(i.path))
   .map(i => i.path === '/team' ? { ...i, label: 'My account' } : i)
 export const DEV_PAGES = DEV_NAV.map(i => i.path)
+// The AI team area is shared by everything on this install: only this company's admins and developers see it.
+export const AI_TEAM_PAGES = ['/mission-control', '/office', '/approvals']
+const keepSections = list => list.map((i, n) => {  // keep a section title when its first page is hidden
+  const orig = NAV.findIndex(x => x.path === i.path)
+  const prev = n > 0 ? NAV.findIndex(x => x.path === list[n - 1].path) : -1
+  const section = [...NAV.slice(prev + 1, orig + 1)].reverse().find(x => x.section)?.section
+  return section && !i.section ? { ...i, section } : i
+})
 const ROLE_LABEL = { admin: 'Admin', developer: 'Developer', management: 'Management', compliance: 'Compliance', analyst: 'Analyst' }
 
 function HelpPanel({ path, onClose, navigate }) {
@@ -88,7 +96,8 @@ export default function Layout({ children }) {
   const { user, logout } = useAuth()
   const [helpOpen, setHelpOpen] = useState(false)
   const isAdmin = !user?.role || user.role === 'admin'
-  const nav = isAdmin ? NAV : user?.role === 'developer' ? DEV_NAV : MEMBER_NAV
+  const base = isAdmin ? NAV : user?.role === 'developer' ? DEV_NAV : MEMBER_NAV
+  const nav = user?.install_team === false ? keepSections(base.filter(i => !AI_TEAM_PAGES.includes(i.path))) : base
 
   useEffect(() => {  // F1 opens help for the page you are on, like desktop tools
     const onKey = e => { if (e.key === 'F1') { e.preventDefault(); setHelpOpen(o => !o) } else if (e.key === 'Escape') setHelpOpen(false) }

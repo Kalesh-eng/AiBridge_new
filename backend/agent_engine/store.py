@@ -309,8 +309,10 @@ class Store:
             return self._task_view(cur.fetchone())
 
     def list_tasks(self, workflow_id: Optional[str] = None, agent: Optional[str] = None,
-                   status: Optional[str] = None, limit: int = 50) -> List[dict]:
+                   status: Optional[str] = None, limit: int = 50, org: Optional[str] = None) -> List[dict]:
         where, args = ["metadata->>'engine' = %s"], [ENGINE_TAG]
+        if org:  # one business's work, plus install-wide system work (no business)
+            where.append("(metadata->>'org_id' = %s OR metadata->>'org_id' IS NULL)"); args.append(org)
         if workflow_id:
             where.append("metadata->>'workflow_id' = %s"); args.append(workflow_id)
         if agent:
@@ -377,7 +379,7 @@ class Store:
         hil_id = str(uuid.uuid4())
         payload = {"engine": ENGINE_TAG, "details": details, "next_stage": next_stage,
                    "reject_stage": reject_stage, "workflow_id": task["workflow_id"],
-                   "agent_key": task["agent"]}
+                   "agent_key": task["agent"], "org_id": task.get("org_id")}
         with self.cursor() as cur:
             cur.execute(
                 "INSERT INTO public.hil_queue (id, agent_id, agent_name, task_id, title, description, "
@@ -422,8 +424,11 @@ class Store:
             )
             return [self.ui_hil(_row(r)) for r in cur.fetchall()]
 
-    def list_approvals(self, status: Optional[str] = "pending", limit: int = 50) -> List[dict]:
+    def list_approvals(self, status: Optional[str] = "pending", limit: int = 50,
+                       org: Optional[str] = None) -> List[dict]:
         where, args = ["payload->>'engine' = %s"], [ENGINE_TAG]
+        if org:
+            where.append("(payload->>'org_id' = %s OR payload->>'org_id' IS NULL)"); args.append(org)
         if status:
             where.append("status = ANY(%s)"); args.append(status.split(","))
         args.append(max(1, min(limit, 500)))

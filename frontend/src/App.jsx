@@ -7,7 +7,7 @@ import React, { useState, useEffect } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './components/AuthContext'
 import { ErrorBoundary, ToastProvider } from './components/ErrorBoundary'
-import Layout, { DEV_PAGES } from './components/Layout'
+import Layout, { DEV_PAGES, AI_TEAM_PAGES } from './components/Layout'
 import Onboarding from './pages/Onboarding'
 
 import Login           from './pages/Login'
@@ -80,6 +80,7 @@ function PrivateRoute({ children }) {
   // developers use the building pages; other non-admins only Ask AIBridge, their account and Help
   const allowed = user?.role === 'developer' ? DEV_PAGES : MEMBER_PAGES
   if (!isAdmin && !allowed.includes(location.pathname)) return <Navigate to={user?.role === 'developer' ? '/' : '/assistant'} replace />
+  if (user?.install_team === false && AI_TEAM_PAGES.includes(location.pathname)) return <Navigate to="/" replace />
 
   return (
     <>

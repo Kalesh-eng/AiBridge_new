@@ -14,6 +14,7 @@ import secrets
 import string
 import threading
 import uuid
+from datetime import date
 from typing import Any, Dict, List, Optional
 
 DDL = """
@@ -26,6 +27,8 @@ CREATE TABLE IF NOT EXISTS public.team_invites (
     department_ids jsonb NOT NULL DEFAULT '[]', invited_by varchar, created_at timestamptz DEFAULT now(),
     accepted_at timestamptz, accepted_user_id varchar);
 CREATE INDEX IF NOT EXISTS team_invites_email ON public.team_invites (lower(email));
+ALTER TABLE public.workspace_members ADD COLUMN IF NOT EXISTS access_until date;
+ALTER TABLE public.team_invites ADD COLUMN IF NOT EXISTS access_until date;
 """
 
 ROLES = ("admin", "developer", "management", "compliance", "analyst")
@@ -92,13 +95,54 @@ def owned_workspace(user_id: str) -> Optional[str]:
 
 def membership(user_id: str) -> Optional[Dict[str, Any]]:
     ensure_tables()
-    return _one("SELECT user_id, workspace_id, status FROM public.workspace_members WHERE user_id=%s", (str(user_id),))
+    return _one("SELECT user_id, workspace_id, status, access_until FROM public.workspace_members WHERE user_id=%s",
+                (str(user_id),))
+
+
+def _ended(m: Optional[Dict[str, Any]]) -> bool:
+    """Time-limited access (e.g. a prospect's trial) whose last day has passed."""
+    return bool(m and m.get("access_until") and m["access_until"] < date.today())
+
+
+def _until(value: Optional[str]) -> Optional[date]:
+    """'YYYY-MM-DD' -> date (last day of access). Empty/None -> no end date."""
+    if not value:
+        return None
+    try:
+        d = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        raise TeamError("Access end date must look like 2027-01-31.")
+    if d < date.today():
+        raise TeamError("The access end date is in the past.")
+    return d
 
 
 def member_workspace(user_id: str) -> Optional[str]:
     """The business a member works in (only while active)."""
     m = membership(user_id)
-    return m["workspace_id"] if m and m["status"] == "active" else None
+    return m["workspace_id"] if m and m["status"] == "active" and not _ended(m) else None
+
+
+def install_workspace() -> Optional[str]:
+    """The business that owns this AIBridge install: the first one created (you). None on a brand-new install."""
+    try:
+        r = _one("SELECT id FROM public.workspaces ORDER BY created_at, id LIMIT 1", ())
+    except Exception as exc:
+        if "does not exist" in str(exc):  # no accounts table yet: nothing to protect
+            return None
+        raise
+    return str(r["id"]) if r else None
+
+
+def is_install_team(user_id: str) -> bool:
+    """Admins and developers of the business that owns the install. Only they see the AI team area
+    (Mission Control, Virtual Office, Approvals, agent chat): it is shared by everything on this machine."""
+    home = install_workspace()
+    if home is None:
+        return True
+    if owned_workspace(user_id) == home:
+        return True
+    return member_workspace(user_id) == home and _role(user_id) in BUILDER_ROLES
 
 
 def login_block_reason(user_id: str) -> Optional[str]:
@@ -108,6 +152,9 @@ def login_block_reason(user_id: str) -> Optional[str]:
     m = membership(user_id)
     if m and m["status"] != "active":
         return "Your access has been turned off. Ask your AIBridge admin."
+    if _ended(m):
+        return (f"Your access ended on {m['access_until'].strftime('%d %b %Y')}. "
+                "Ask your AIBridge admin if you need more time.")
     return None
 
 
@@ -153,7 +200,8 @@ def people(workspace_id: str) -> Dict[str, Any]:
     depts = _departments_by_key(workspace_id)
     owner = _one("SELECT u.id, u.email, u.full_name, w.created_at FROM public.workspaces w "
                  "JOIN public.users u ON u.id = w.owner_id WHERE w.id=%s", (workspace_id,))
-    rows = _all("SELECT u.id, u.email, u.full_name, m.status, m.created_at, m.added_by FROM public.workspace_members m "
+    rows = _all("SELECT u.id, u.email, u.full_name, m.status, m.created_at, m.added_by, m.access_until "
+                "FROM public.workspace_members m "
                 "JOIN public.users u ON u.id = m.user_id WHERE m.workspace_id=%s ORDER BY lower(u.email)", (workspace_id,))
     out = []
     for r in ([{**owner, "status": "active", "is_owner": True}] if owner else []) + rows:
@@ -161,11 +209,14 @@ def people(workspace_id: str) -> Dict[str, Any]:
         out.append({"id": str(r["id"]), "email": r["email"], "full_name": r["full_name"],
                     "role": _role(r["id"]), "status": r.get("status") or "active", "is_owner": bool(r.get("is_owner")),
                     "departments": depts.get(email, []),
+                    "access_until": r["access_until"].isoformat() if r.get("access_until") else None,
+                    "access_ended": _ended(r),
                     "added": r["created_at"].isoformat() if hasattr(r.get("created_at"), "isoformat") else None})
-    invites = _all("SELECT id, email, role, department_ids, created_at FROM public.team_invites "
+    invites = _all("SELECT id, email, role, department_ids, created_at, access_until FROM public.team_invites "
                    "WHERE workspace_id=%s AND accepted_at IS NULL ORDER BY created_at DESC", (workspace_id,))
     for i in invites:
         i["created_at"] = i["created_at"].isoformat() if i.get("created_at") else None
+        i["access_until"] = i["access_until"].isoformat() if i.get("access_until") else None
     return {"members": out, "invites": invites}
 
 
@@ -185,7 +236,7 @@ def _admins(workspace_id: str) -> int:
 
 
 def add_person(workspace_id: str, email: str, full_name: str, role: str, department_ids: Optional[List[str]],
-               by: str) -> Dict[str, Any]:
+               by: str, access_until: Optional[str] = None) -> Dict[str, Any]:
     """New login in this business with a one-time temporary password (returned once)."""
     ensure_tables()
     email = (email or "").strip().lower()
@@ -194,6 +245,7 @@ def add_person(workspace_id: str, email: str, full_name: str, role: str, departm
     full_name = (full_name or "").strip() or email.split("@")[0]
     if role not in ROLES:
         raise TeamError(f"Access level must be one of: {', '.join(ROLES)}.")
+    until = _until(access_until)
     existing = _one("SELECT id FROM public.users WHERE lower(email)=%s", (email,))
     password = None
     if existing:
@@ -211,17 +263,26 @@ def add_person(workspace_id: str, email: str, full_name: str, role: str, departm
             cur.execute("INSERT INTO public.users (id, email, full_name, password, created_at) "
                         "VALUES (%s,%s,%s,%s,now())", (uid, email, full_name, _hash(password)))
     with _store().app_cursor() as cur:
-        cur.execute("INSERT INTO public.workspace_members (user_id, workspace_id, added_by) VALUES (%s,%s,%s)",
-                    (uid, workspace_id, by))
+        cur.execute("INSERT INTO public.workspace_members (user_id, workspace_id, added_by, access_until) "
+                    "VALUES (%s,%s,%s,%s)", (uid, workspace_id, by, until))
     _set_role(uid, role)
     _set_departments(workspace_id, email, department_ids)
-    return {"id": uid, "email": email, "full_name": full_name, "role": role, "temp_password": password}
+    return {"id": uid, "email": email, "full_name": full_name, "role": role, "temp_password": password,
+            "access_until": until.isoformat() if until else None}
 
 
 def update_person(workspace_id: str, user_id: str, role: Optional[str] = None,
                   department_ids: Optional[List[str]] = None, status: Optional[str] = None,
-                  full_name: Optional[str] = None) -> Dict[str, Any]:
+                  full_name: Optional[str] = None, access_until: Optional[str] = None) -> Dict[str, Any]:
+    """access_until: None = unchanged, '' = no end date, 'YYYY-MM-DD' = last day of access."""
     p = _in_business(workspace_id, user_id)
+    if access_until is not None:
+        if p["is_owner"]:
+            raise TeamError("The business owner's access never ends.")
+        until = _until(access_until)
+        with _store().app_cursor() as cur:
+            cur.execute("UPDATE public.workspace_members SET access_until=%s, updated_at=now() WHERE user_id=%s",
+                        (until, str(user_id)))
     if p["is_owner"] and ((role and role != "admin") or (status and status != "active")):
         raise TeamError("The business owner always stays an active admin.")
     if status and status not in ("active", "disabled"):
@@ -289,7 +350,8 @@ def change_own_password(user_id: str, current: str, new: str) -> None:
 
 
 # ------------------------------------------------------------------ invites
-def invite(workspace_id: str, email: str, role: str, department_ids: Optional[List[str]], by: str) -> Dict[str, Any]:
+def invite(workspace_id: str, email: str, role: str, department_ids: Optional[List[str]], by: str,
+           access_until: Optional[str] = None) -> Dict[str, Any]:
     ensure_tables()
     email = (email or "").strip().lower()
     if "@" not in email:
@@ -299,13 +361,15 @@ def invite(workspace_id: str, email: str, role: str, department_ids: Optional[Li
     if _one("SELECT 1 AS x FROM public.users WHERE lower(email)=%s", (email,)):
         raise TeamError("That email already has an AIBridge login: use Add person instead.", 409)
     _set_departments_check(workspace_id, department_ids)
+    until = _until(access_until)
     iid = str(uuid.uuid4())
     with _store().app_cursor() as cur:
         cur.execute("DELETE FROM public.team_invites WHERE workspace_id=%s AND lower(email)=%s AND accepted_at IS NULL",
                     (workspace_id, email))
-        cur.execute("INSERT INTO public.team_invites (id, workspace_id, email, role, department_ids, invited_by) "
-                    "VALUES (%s,%s,%s,%s,%s,%s)", (iid, workspace_id, email, role, json.dumps(department_ids or []), by))
-    return {"id": iid, "email": email, "role": role}
+        cur.execute("INSERT INTO public.team_invites (id, workspace_id, email, role, department_ids, invited_by, "
+                    "access_until) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (iid, workspace_id, email, role, json.dumps(department_ids or []), by, until))
+    return {"id": iid, "email": email, "role": role, "access_until": until.isoformat() if until else None}
 
 
 def _set_departments_check(workspace_id: str, department_ids: Optional[List[str]]) -> None:
@@ -334,8 +398,9 @@ def pending_invite(email: str) -> Optional[Dict[str, Any]]:
 def accept_invite(inv: Dict[str, Any], user_id: str) -> str:
     """Sign-up of an invited email: they join the inviting business (no business of their own)."""
     with _store().app_cursor() as cur:
-        cur.execute("INSERT INTO public.workspace_members (user_id, workspace_id, added_by) VALUES (%s,%s,%s) "
-                    "ON CONFLICT (user_id) DO NOTHING", (str(user_id), inv["workspace_id"], inv.get("invited_by")))
+        cur.execute("INSERT INTO public.workspace_members (user_id, workspace_id, added_by, access_until) "
+                    "VALUES (%s,%s,%s,%s) ON CONFLICT (user_id) DO NOTHING",
+                    (str(user_id), inv["workspace_id"], inv.get("invited_by"), inv.get("access_until")))
         cur.execute("UPDATE public.team_invites SET accepted_at=now(), accepted_user_id=%s WHERE id=%s",
                     (str(user_id), inv["id"]))
     _set_role(user_id, inv["role"])

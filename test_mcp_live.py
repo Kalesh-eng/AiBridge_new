@@ -4,8 +4,8 @@ sys.path.insert(0, 'E:/AIBRIDGE_Claude/backend')
 async def test_live():
     async with httpx.AsyncClient() as c:
         r = await c.post("http://localhost:8888/auth/login", json={
-            "email": "kaleshvenna@gmail.com",
-            "password": "Kalesh@123456"
+            "email": os.environ["AIBRIDGE_EMAIL"],        # never put a real password in code
+            "password": os.environ["AIBRIDGE_PASSWORD"]
         })
         print(f"Login status: {r.status_code}")
         print(f"Response: {r.text[:200]}")

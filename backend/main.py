@@ -24,7 +24,7 @@ from typing import Optional, List
 from dotenv import load_dotenv
 from sqlalchemy.orm import Session
 
-from auth              import get_current_user, signup, login, get_user_workspace
+from auth              import get_current_user, signup, login, get_user_workspace, require_install_team
 from nlm_engine        import (run_full_pipeline, generate_schema_evolution,
                                 run_phase_1_model_design, run_phase_2_sql_generation)
 from connectors        import PostgresConnector, FileConnector
@@ -67,7 +67,12 @@ from departments.api import router as departments_router
 from observability.api import router as observability_router, start_background as start_ai_alerts
 from team.api import router as team_router
 import dictionary
-app = FastAPI(title="AIBridge API", version="1.8.0")
+# The API description (/docs, /redoc, /openapi.json) lists every feature and needs no sign-in, so it is off
+# unless AIBRIDGE_API_DOCS=on (e.g. on your own machine while developing).
+_API_DOCS = os.getenv("AIBRIDGE_API_DOCS", "off").strip().lower() in ("on", "1", "true", "yes")
+app = FastAPI(title="AIBridge API", version="1.8.0",
+              docs_url="/docs" if _API_DOCS else None, redoc_url="/redoc" if _API_DOCS else None,
+              openapi_url="/openapi.json" if _API_DOCS else None)
 
 app.add_middleware(
     CORSMiddleware,
@@ -351,9 +356,14 @@ def auth_me(current_user=Depends(get_current_user), db: Session = Depends(get_db
     except Exception:
         role = "analyst"
     is_owner = bool(ws and str(ws.owner_id) == str(current_user.id))
+    try:
+        from team import store as _team_store
+        install_team = _team_store.is_install_team(str(current_user.id))
+    except Exception:
+        install_team = False
     return {"id": current_user.id, "email": current_user.email,
             "full_name": current_user.full_name, "workspace": workspace,
-            "role": role, "is_owner": is_owner}
+            "role": role, "is_owner": is_owner, "install_team": install_team}
 
 
 # ── Connector Registry ────────────────────────────────────────────────────────
@@ -4962,7 +4972,7 @@ def _pg_connect():
     )
 
 @app.get("/agents/list")
-async def list_agents(current_user=Depends(get_current_user)):
+async def list_agents(current_user=Depends(require_install_team)):
     try:
         pg = _pg_connect(); cur = pg.cursor()
         cur.execute("SELECT id, name, role, emoji, personality, capabilities, status, current_task, last_active, tasks_today, tasks_total, layer FROM public.ai_agents ORDER BY layer, name")
@@ -4979,11 +4989,22 @@ async def list_agents(current_user=Depends(get_current_user)):
         print("[Agents] Error: " + str(e))
         return {"agents": []}
 
+def _home_business():
+    """The business that owns this install; its team is the only one allowed in the AI team area."""
+    try:
+        from team import store as _team_store
+        return _team_store.install_workspace() or ""
+    except Exception:
+        return ""
+
+
 @app.get("/agents/hil-queue")
-async def get_hil_queue(current_user=Depends(get_current_user)):
+async def get_hil_queue(current_user=Depends(require_install_team)):
     try:
         pg = _pg_connect(); cur = pg.cursor()
-        cur.execute("SELECT id, agent_name, task_id, title, description, risk_level, action_type, payload, status, created_at, responded_at, response FROM public.hil_queue ORDER BY created_at DESC LIMIT 50")
+        _org = _home_business()
+        cur.execute("SELECT id, agent_name, task_id, title, description, risk_level, action_type, payload, status, created_at, responded_at, response FROM public.hil_queue "
+                    "WHERE (payload->>'org_id' IS NULL OR payload->>'org_id' = %s) ORDER BY created_at DESC LIMIT 50", (_org,))
         cols = [d[0] for d in cur.description]
         rows = []
         for r in cur.fetchall():
@@ -4997,11 +5018,12 @@ async def get_hil_queue(current_user=Depends(get_current_user)):
         return {"queue": []}
 
 @app.post("/agents/hil/{hil_id}/respond")
-async def respond_hil(hil_id: str, body: dict, current_user=Depends(get_current_user)):
+async def respond_hil(hil_id: str, body: dict, current_user=Depends(require_install_team)):
     try:
         pg = _pg_connect(); cur = pg.cursor()
-        cur.execute("UPDATE public.hil_queue SET status=%s, response=%s, responded_at=NOW() WHERE id=%s",
-                    (body.get("response","rejected"), body.get("response","rejected"), hil_id))
+        cur.execute("UPDATE public.hil_queue SET status=%s, response=%s, responded_at=NOW() WHERE id=%s "
+                    "AND (payload->>'org_id' IS NULL OR payload->>'org_id' = %s)",
+                    (body.get("response","rejected"), body.get("response","rejected"), hil_id, _home_business()))
         pg.commit(); pg.close()
         # resume the agent waiting on this approval (agent engine)
         await agent_runtime.notify_decided(hil_id, getattr(current_user, "email", None) or "Mission Control")
@@ -5010,7 +5032,7 @@ async def respond_hil(hil_id: str, body: dict, current_user=Depends(get_current_
         raise HTTPException(500, str(e))
 
 @app.get("/agents/comms")
-async def get_agent_comms(current_user=Depends(get_current_user)):
+async def get_agent_comms(current_user=Depends(require_install_team)):
     try:
         pg = _pg_connect(); cur = pg.cursor()
         cur.execute("SELECT from_agent, to_agent, message, message_type, priority, created_at FROM public.agent_comms ORDER BY created_at DESC LIMIT 30")
@@ -5027,7 +5049,7 @@ async def get_agent_comms(current_user=Depends(get_current_user)):
         return {"comms": []}
 
 @app.get("/agents/tasks")
-async def get_agent_tasks(current_user=Depends(get_current_user)):
+async def get_agent_tasks(current_user=Depends(require_install_team)):
     try:
         pg = _pg_connect(); cur = pg.cursor()
         cur.execute("""
@@ -5035,8 +5057,9 @@ async def get_agent_tasks(current_user=Depends(get_current_user)):
                    t.status, t.hil_required, t.hil_approved, t.created_at
             FROM public.agent_tasks t
             LEFT JOIN public.ai_agents a ON a.id = t.agent_id
+            WHERE (t.metadata->>'org_id' IS NULL OR t.metadata->>'org_id' = %s)
             ORDER BY t.created_at DESC LIMIT 50
-        """)
+        """, (_home_business(),))
         cols = [d[0] for d in cur.description]
         rows = []
         for r in cur.fetchall():
@@ -5056,7 +5079,7 @@ class AgentChatRequest(BaseModel):
     connector_id: Optional[str] = None
 
 @app.post("/agents/chat")
-async def chat_with_agent(req: AgentChatRequest, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat_with_agent(req: AgentChatRequest, current_user=Depends(require_install_team), db: Session = Depends(get_db)):
     try:
         pg = _pg_connect(); cur = pg.cursor()
         cur.execute("SELECT name, role, emoji, personality, capabilities FROM public.ai_agents WHERE id=%s", (req.agent_id,))
@@ -5684,10 +5707,9 @@ def _ws_decode_token(token: str):
     from jose import jwt as _jwt, ExpiredSignatureError
     if not token:
         return None, "no token sent (log in again)"
-    secrets = [os.getenv(k) for k in ("SECRET_KEY", "JWT_SECRET_KEY", "JWT_SECRET")]
-    secrets.append("aibridge-super-secret-key-change-this-in-production")
+    from auth import SECRET_KEY as _signing_key  # only the app's private key; never a built-in public default
     last_err = "unknown"
-    for secret in dict.fromkeys(s for s in secrets if s):
+    for secret in [_signing_key]:
         try:
             return _jwt.decode(token, secret, algorithms=["HS256"]), None
         except ExpiredSignatureError:
@@ -5705,6 +5727,15 @@ async def ws_agents(websocket: WebSocket):
         print(f"[ws/agents] rejected: {err}")
         await websocket.close(code=1008)
         return
+    try:  # the live AI team feed is only for this company's admins and developers
+        from team import store as _team_store
+        _ok = _team_store.is_install_team(str(payload.get("sub", "")))
+    except Exception:
+        _ok = False
+    if not _ok:
+        print("[ws/agents] rejected: not on the install's admin/developer team")
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     agent_bus.register(websocket)
 
@@ -5717,11 +5748,14 @@ async def ws_agents(websocket: WebSocket):
         for _a in agents_rows:
             _a["key"] = _keys.get(str(_a.get("id")), str(_a.get("name", "")).lower())
 
-        cur.execute("SELECT id,agent_name,task_id,title,description,risk_level,action_type,payload,status,created_at,responded_at FROM public.hil_queue ORDER BY created_at DESC LIMIT 50")
+        _org = _home_business()
+        cur.execute("SELECT id,agent_name,task_id,title,description,risk_level,action_type,payload,status,created_at,responded_at FROM public.hil_queue "
+                    "WHERE (payload->>'org_id' IS NULL OR payload->>'org_id' = %s) ORDER BY created_at DESC LIMIT 50", (_org,))
         hil_cols = [d[0] for d in cur.description]
         hil_rows = [dict(zip(hil_cols, r)) for r in cur.fetchall()]
 
-        cur.execute("SELECT id,agent_name,task_type,description,status,hil_required,hil_approved,created_at FROM public.agent_tasks ORDER BY created_at DESC LIMIT 100")
+        cur.execute("SELECT id,agent_name,task_type,description,status,hil_required,hil_approved,created_at FROM public.agent_tasks "
+                    "WHERE (metadata->>'org_id' IS NULL OR metadata->>'org_id' = %s) ORDER BY created_at DESC LIMIT 100", (_org,))
         task_cols = [d[0] for d in cur.description]
         tasks_rows = [dict(zip(task_cols, r)) for r in cur.fetchall()]
 

@@ -206,3 +206,80 @@ def test_developer_gets_the_building_pages_not_people(team, env):
         team.as_owner()
     from departments import store as dstore
     dstore.set_whole_business_roles("ws-bank", ["admin", "developer"])  # accepted as a real access level
+
+
+def test_access_end_date_for_prospects(team, env):
+    """A prospect's access stops after its last day: no sign-in, no business data."""
+    from datetime import date, timedelta
+    from team import store
+    from knowledge.store import workspace_of
+    soon = (date.today() + timedelta(days=7)).isoformat()
+    p = team.post("/team/users", json={"email": "prospect@bigbank.test", "role": "analyst", "access_until": soon}).json()
+    assert p["access_until"] == soon
+    m = {x["email"]: x for x in team.get("/team/members").json()["members"]}["prospect@bigbank.test"]
+    assert m["access_until"] == soon and m["access_ended"] is False
+    assert store.login_block_reason(p["id"]) is None and workspace_of(Who(p["id"], "x")) == "ws-bank"
+
+    db(env, "UPDATE public.workspace_members SET access_until = CURRENT_DATE - 1 WHERE user_id=%s", p["id"])
+    assert "ended" in store.login_block_reason(p["id"])
+    assert workspace_of(Who(p["id"], "x")) == f"user:{p['id']}"
+    assert {x["email"]: x for x in team.get("/team/members").json()["members"]}["prospect@bigbank.test"]["access_ended"]
+
+    assert team.patch(f"/team/members/{p['id']}", json={"access_until": ""}).status_code == 200  # no end date
+    assert store.login_block_reason(p["id"]) is None
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    assert team.patch(f"/team/members/{p['id']}", json={"access_until": yesterday}).status_code == 400
+    assert team.patch(f"/team/members/{OWNER}", json={"access_until": soon}).status_code == 400
+
+    inv = team.post("/team/invite", json={"email": "trial@bigbank.test", "role": "analyst", "access_until": soon}).json()
+    found = store.pending_invite("trial@bigbank.test")
+    db(env, "INSERT INTO public.users (id, email, full_name, password) VALUES ('trial-1','trial@bigbank.test','T','x')")
+    store.accept_invite(found, "trial-1")
+    assert {x["email"]: x for x in team.get("/team/members").json()["members"]}["trial@bigbank.test"]["access_until"] == soon
+    assert inv["access_until"] == soon
+
+
+def test_ai_team_area_is_only_for_the_install_team(team, env, client):
+    """Mission Control / Approvals are shared by the whole install: only its own admins and developers get in,
+    and each business only sees its own AI tasks."""
+    from team import store
+    from agent_engine.api import router as engine_router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    assert store.install_workspace() == "ws-bank"  # the first business = the install's owner
+    assert store.is_install_team(OWNER)
+    dev = db(env, "SELECT id FROM public.users WHERE email='developer@demobank.test'")[0][0]
+    analyst = db(env, "SELECT id FROM public.users WHERE email='loans@demobank.test'")[0][0]
+    assert store.is_install_team(dev) and not store.is_install_team(analyst)
+    assert not store.is_install_team("other-1")  # owner of another business on the same machine
+
+    current = {"user": Who(OWNER, "kalesh@example.com")}
+    app = FastAPI()
+    app.include_router(engine_router)
+    from agent_engine import api as engine_api
+    app.dependency_overrides[engine_api.get_current_user] = lambda: current["user"]  # the engine's own sign-in
+    with TestClient(app) as c:
+        assert c.get("/agents/engine/approvals").status_code == 200
+        current["user"] = Who(analyst, "loans@demobank.test")
+        assert c.get("/agents/engine/tasks").status_code == 403
+        assert c.get("/agents/engine/approvals").status_code == 403
+        assert c.post("/agents/engine/tasks", json={"agent": "monitor", "instruction": "hello"}).status_code == 403
+        current["user"] = Who("other-1", "boss@otherco.test")
+        assert c.get("/agents/engine/roster").status_code == 403
+
+    # tasks carry their business; one business never lists another's
+    from agent_engine.store import store as estore
+    estore.create_task("monitor", "x", {}, "bank work", org_id="ws-bank")
+    estore.create_task("monitor", "x", {}, "other company work", org_id="ws-other")
+    estore.create_task("monitor", "x", {}, "system check")
+    titles = {t["title"] for t in estore.list_tasks(None, "monitor", None, 100, "ws-bank")}
+    assert {"bank work", "system check"} <= titles and "other company work" not in titles
+
+
+def test_sign_in_key_is_never_a_public_default(tmp_path, monkeypatch):
+    import importlib.util
+    import pathlib
+    spec = importlib.util.spec_from_file_location("real_auth", pathlib.Path(__file__).parents[1] / "auth.py")
+    src = spec.loader.get_source("real_auth")
+    assert '"aibridge-secret-key")' not in src and "_PUBLIC_KEYS" in src

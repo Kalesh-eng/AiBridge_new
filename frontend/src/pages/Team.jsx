@@ -23,6 +23,32 @@ const btn = (bg = '#185FA5', color = '#fff') => ({ padding: '7px 12px', borderRa
   background: bg, color, fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' })
 const small = { fontSize: 11, color: '#6b7280' }
 
+const plusDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10) }
+const nice = iso => iso ? new Date(iso + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''
+const ENDS = [['', 'Never'], ['7', '7 days (prospect trial)'], ['14', '14 days'], ['30', '30 days'], ['date', 'Pick a date…']]
+
+function EndsPicker({ value, onChange }) {
+  const [kind, setKind] = useState(value ? 'date' : '')
+  return (
+    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+      <select style={input} value={kind} onChange={e => {
+        const k = e.target.value; setKind(k)
+        onChange(k === '' ? '' : k === 'date' ? (value || plusDays(7)) : plusDays(Number(k)))
+      }}>
+        {ENDS.map(([k, l]) => <option key={k} value={k}>{k === '' ? 'Access never ends' : 'Access ends: ' + l}</option>)}
+      </select>
+      {kind === 'date' && <input type="date" style={input} min={plusDays(0)} value={value || ''} onChange={e => onChange(e.target.value)} />}
+      {kind && kind !== 'date' && value && <span style={small}>last day {nice(value)}</span>}
+    </span>
+  )
+}
+
+function Ends({ p }) {
+  if (p.access_ended) return <span style={{ fontSize: 10, fontWeight: 700, color: '#991B1B', background: '#FEE2E2', padding: '2px 8px', borderRadius: 10 }}>Access ended {nice(p.access_until)}</span>
+  if (p.access_until) return <span style={{ fontSize: 10, fontWeight: 700, color: '#92400E', background: '#FEF3C7', padding: '2px 8px', borderRadius: 10 }}>Until {nice(p.access_until)}</span>
+  return null
+}
+
 function Level({ role }) {
   const l = LEVELS[role] || LEVELS.analyst
   return <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 10, color: l.color, background: l.bg }}>{l.label}</span>
@@ -67,6 +93,7 @@ function Person({ p, me, departments, onSave, onAction }) {
   const [edit, setEdit] = useState(false)
   const [role, setRole] = useState(p.role)
   const [depts, setDepts] = useState(p.departments.map(d => d.id))
+  const [until, setUntil] = useState(p.access_until || '')
   const off = p.status !== 'active'
   return (
     <div style={{ borderTop: '1px solid #f1f5f9', padding: '12px 4px', opacity: off ? 0.6 : 1 }}>
@@ -83,6 +110,7 @@ function Person({ p, me, departments, onSave, onAction }) {
           <div style={small}>{p.email}</div>
         </div>
         <Level role={p.role} />
+        <Ends p={p} />
         <div style={{ minWidth: 150, fontSize: 11, color: '#555' }}>
           {p.departments.length ? p.departments.map(d => d.name).join(', ') : <span style={{ color: '#aaa' }}>No departments</span>}
         </div>
@@ -105,8 +133,14 @@ function Person({ p, me, departments, onSave, onAction }) {
               <DeptPicker departments={departments} value={depts} onChange={setDepts} />
             </div>
           </div>
+          {!p.is_owner && (
+            <div style={{ marginTop: 10 }}>
+              <div style={{ ...small, marginBottom: 4 }}>How long they keep access (for prospects and trials)</div>
+              <EndsPicker value={until} onChange={setUntil} />
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-            <button style={btn()} onClick={() => onSave(p, { role, department_ids: depts }).then(ok => ok && setEdit(false))}>Save changes</button>
+            <button style={btn()} onClick={() => onSave(p, { role, department_ids: depts, ...(p.is_owner ? {} : { access_until: until }) }).then(ok => ok && setEdit(false))}>Save changes</button>
             {!p.is_owner && <>
               <button style={btn('#fff', '#333')} onClick={() => onAction('reset', p)}>Reset password</button>
               {p.id !== me && (off
@@ -156,7 +190,8 @@ export default function Team() {
   const [notice, setNotice] = useState('')
   const [secret, setSecret] = useState(null)
   const [mode, setMode] = useState('add')
-  const [form, setForm] = useState({ email: '', full_name: '', role: 'analyst', department_ids: [] })
+  const [form, setForm] = useState({ email: '', full_name: '', role: 'analyst', department_ids: [], access_until: '' })
+  const [formKey, setFormKey] = useState(0)
   const [busy, setBusy] = useState(false)
 
   const load = async () => {
@@ -176,13 +211,14 @@ export default function Team() {
       if (mode === 'add') {
         const r = await api.post('/team/users', form)
         if (r.data.temp_password) setSecret({ title: `${r.data.email} can sign in now`,
-          lines: [`Sign-in email: ${r.data.email}`, `Temporary password: ${r.data.temp_password}`, 'Change it on the Team page after signing in.'] })
+          lines: [`Sign-in email: ${r.data.email}`, `Temporary password: ${r.data.temp_password}`,
+            ...(r.data.access_until ? [`Access ends after ${nice(r.data.access_until)}.`] : []), 'Change it on the Team page after signing in.'] })
         else flash(`${r.data.email} added.`)
       } else {
         await api.post('/team/invite', form)
         flash(`Invite saved. When ${form.email} signs up, they join this business automatically.`)
       }
-      setForm({ email: '', full_name: '', role: 'analyst', department_ids: [] })
+      setForm({ email: '', full_name: '', role: 'analyst', department_ids: [], access_until: '' }); setFormKey(k => k + 1)
       load()
     } catch (e) { setError(getErrorMessage(e)) }
     setBusy(false)
@@ -268,6 +304,10 @@ export default function Team() {
           </select>
           <button style={btn()} disabled={busy} onClick={submit}>{mode === 'add' ? 'Add person' : 'Save invite'}</button>
         </div>
+        <div style={{ marginTop: 8 }} data-help="access-ends">
+          <EndsPicker key={formKey} value={form.access_until} onChange={v => setForm({ ...form, access_until: v })} />
+          <span style={{ ...small, marginLeft: 8 }}>Showing AIBridge to a prospect? Make them an Analyst with an end date: they see answers, not how it's built.</span>
+        </div>
         <div style={{ ...small, margin: '6px 0' }}>{LEVELS[form.role].text}</div>
         <div style={{ ...small, marginBottom: 4, marginTop: 8 }}>Departments they can ask in</div>
         <DeptPicker departments={departments} value={form.department_ids} onChange={ids => setForm({ ...form, department_ids: ids })} />
@@ -290,6 +330,7 @@ export default function Team() {
             <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: 10, borderTop: '1px solid #f1f5f9', padding: '8px 4px' }}>
               <div style={{ flex: 1, fontSize: 12 }}>{i.email}</div>
               <Level role={i.role} />
+              {i.access_until && <span style={{ fontSize: 10, fontWeight: 700, color: '#92400E', background: '#FEF3C7', padding: '2px 8px', borderRadius: 10 }}>Until {nice(i.access_until)}</span>}
               <span style={small}>{(i.department_ids || []).map(id => departments.find(d => d.id === id)?.name).filter(Boolean).join(', ') || 'No departments'}</span>
               <button style={btn('#fff', '#B91C1C')} onClick={async () => { await api.delete(`/team/invites/${i.id}`); load() }}>Cancel invite</button>
             </div>))}

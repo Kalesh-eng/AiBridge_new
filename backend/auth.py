@@ -17,7 +17,35 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-SECRET_KEY = os.getenv("SECRET_KEY", "aibridge-secret-key")
+_PUBLIC_KEYS = {"", "aibridge-secret-key", "aibridge-super-secret-key-change-this-in-production"}
+
+
+def _signing_key() -> str:
+    """The key that signs sign-in tokens. SECRET_KEY from .env if set to something private; otherwise a random key
+    made once and kept in ~/.aibridge/keys/signing.key (0600, outside the repo). The old built-in defaults are
+    public on GitHub, so they are never used: anyone could make a valid sign-in with them."""
+    env = os.getenv("SECRET_KEY", "").strip()
+    if env not in _PUBLIC_KEYS:
+        return env
+    from pathlib import Path
+    path = Path(os.getenv("AIBRIDGE_SIGNING_KEY_FILE", str(Path.home() / ".aibridge" / "keys" / "signing.key")))
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_urlsafe(48)
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(key)
+    except FileExistsError:  # another process made it first
+        return path.read_text().strip()
+    print(f"[Auth] made a private sign-in key at {path} (set SECRET_KEY in .env to choose your own)")
+    return key
+
+
+SECRET_KEY = _signing_key()
 ALGORITHM  = os.getenv("JWT_ALGORITHM", "HS256")
 EXPIRE_MIN = int(os.getenv("JWT_EXPIRE_MINUTES", 10080))
 
@@ -65,6 +93,19 @@ async def get_current_user(
         blocked = None
     if blocked:  # access turned off by an admin: an existing sign-in stops working too
         raise HTTPException(status_code=401, detail=blocked)
+    return user
+
+
+async def require_install_team(user=Depends(get_current_user)):
+    """The AI team area (Mission Control, Virtual Office, Approvals, agent chat) is shared by everything on this
+    install, so only the install's own admins and developers may use it."""
+    try:
+        from team import store as team_store
+        ok = team_store.is_install_team(str(user.id))
+    except Exception:
+        ok = False
+    if not ok:
+        raise HTTPException(status_code=403, detail="The AI team area is only for this company's admins and developers.")
     return user
 
 

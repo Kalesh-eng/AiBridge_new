@@ -165,7 +165,7 @@ export const HELP = [
   // ───────────────────────────────────────────────────────── AI Team
   {
     id: 'mission-control', group: 'AI Team', title: 'Mission Control', icon: '🏢', path: '/mission-control',
-    summary: 'Live status of the AI agents, their approvals and how they talk to each other.',
+    summary: 'Live status of the AI agents, their approvals and how they talk to each other. Only for this company\'s admins and developers (the business that owns this AIBridge), because the AI team is shared by everything on the machine.',
     sections: [{ name: 'On this page', items: [
       ['🟢 Live / 🟡 Connecting… / 🔴 Offline', 'Whether the live feed from the agent engine is connected.'],
       ['🏢 Team', 'Each agent, its status and tasks today.'],
@@ -325,7 +325,7 @@ export const HELP = [
   // ───────────────────────────────────────────────────────── Agents
   {
     id: 'approvals', group: 'Agents', title: 'Approvals (HIL)', icon: '✋', path: '/approvals',
-    summary: 'Human in the loop: review and approve what the AI wants to do before it happens.',
+    summary: 'Human in the loop: review and approve what the AI wants to do before it happens. Only this company\'s admins and developers can see or decide approvals, and each business only sees its own.',
     sections: [{ name: 'On this page', items: [
       ['Pending / history', 'Waiting approvals, and everything decided before.'],
       ['Open an item', 'See exactly what the AI proposes. Approve or reject. Close returns to the list.'],
@@ -414,6 +414,8 @@ export const HELP = [
         ['Reset password', 'Gives them a new temporary password; the old one stops working.'],
         ['Turn off access / Turn access back on', 'Stops or allows signing in, at once, without deleting anything.'],
         ['Remove from business', 'Takes away all access. Their past chats stay in the history.'],
+        ['Access ends', 'When adding, inviting or editing someone: Never, 7 / 14 / 30 days, or a date. After the last day they can\'t sign in (and an open session stops). Labels show "Until 15 Jan" or "Access ended". Edit → Access never ends removes the limit.'],
+        ['Showing AIBridge to a prospect', 'Make them an Analyst (or Management) in your demo business with an end date. They see Ask AIBridge, My account and Help: the answers, not how AIBridge is built.'],
         ['Waiting to sign up', 'Invites not used yet. Cancel invite removes one.'],
         ['Protections', 'The owner always stays an active admin. You can\'t turn off or remove yourself, and there is always at least one active admin.'],
       ] },

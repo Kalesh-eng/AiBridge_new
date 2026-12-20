@@ -121,6 +121,8 @@ class AgentRuntime:
                      stage: str = "start") -> Dict[str, Any]:
         if agent not in self.agents:
             raise ValueError(f"unknown agent '{agent}'. Known: {', '.join(self.agents)}")
+        if not org_id:  # which business this work belongs to: the asker's (so one business never sees another's)
+            org_id = await asyncio.to_thread(_business_of, created_by) or (payload or {}).get("workspace_id")
         task = await asyncio.to_thread(store.create_task, agent, kind, payload or {}, title,
                                        workflow_id, parent_id, created_by, org_id, stage)
         await broadcast.send({"type": "task_update", "task": store.ui_task(task)})
@@ -368,3 +370,15 @@ class AgentRuntime:
 
 
 runtime = AgentRuntime()
+
+
+def _business_of(created_by: Optional[dict]) -> Optional[str]:
+    """The business of the person who asked, or None for system work (scheduled checks, bots without a login)."""
+    uid = (created_by or {}).get("id")
+    if not uid:
+        return None
+    try:
+        from knowledge.store import workspace_of
+        return workspace_of({"id": uid})  # the same key the API filters by
+    except Exception:
+        return None
